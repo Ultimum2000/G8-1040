@@ -1,0 +1,101 @@
+From 61ebc20cd50bc1acd6e22ea39dd6ab3e908b79f3 Mon Sep 17 00:00:00 2001
+From: local <local@localhost>
+Date: Sun, 6 Dec 2026 12:57:37 -0600
+Subject: [PATCH 1/2] iwx: poll the RF-kill switch while it is on (release
+ interrupt is lost with bus mastering off)
+
+---
+ itlwm/hal_iwx/ItlIwx.cpp | 36 ++++++++++++++++++++++++++++++++++--
+ itlwm/hal_iwx/ItlIwx.hpp |  1 +
+ 2 files changed, 35 insertions(+), 2 deletions(-)
+
+diff --git a/itlwm/hal_iwx/ItlIwx.cpp b/itlwm/hal_iwx/ItlIwx.cpp
+index 3710f44..a23cb9e 100644
+--- a/itlwm/hal_iwx/ItlIwx.cpp
++++ b/itlwm/hal_iwx/ItlIwx.cpp
+@@ -7458,6 +7458,33 @@ static ItlAWDL::ObservedCounts awdlSeen;
+ // -itlmccprobe: record what the firmware says about its regulatory domain. Read-only.
+ static bool mccProbe;
+ static CTimeout *mccProbeTimer;
++// RF-kill release poll. With AIRPORT_VTD, iwx_stop_device turns PCI bus mastering off, so the
++// MSI/MSI-X interrupt for the hardware RF-kill switch turning back OFF is never delivered: the
++// card stays stopped until the interface is cycled by hand (seen with the HP EliteBook airplane
++// key, which drives W_DISABLE). While the switch is on, read its MMIO bit once a second instead,
++// and restart the card when it clears, the same as the interrupt path would.
++static CTimeout *rfkillPollTimer;
++static void rfkillPollArm(struct iwx_softc *sc)
++{
++    if (rfkillPollTimer && !awdlStopping &&
++        (sc->sc_flags & IWX_FLAG_RFKILL) && !(sc->sc_flags & IWX_FLAG_SHUTDOWN))
++        timeout_add_msec(&rfkillPollTimer, 1000);
++}
++
++void ItlIwx::
++rfkillPollTimeout(void *arg)
++{
++    auto *sc = static_cast<struct iwx_softc *>(arg);
++    ItlIwx *that = container_of(sc, ItlIwx, com);
++    if (awdlStopping || (sc->sc_flags & IWX_FLAG_SHUTDOWN) || !(sc->sc_flags & IWX_FLAG_RFKILL))
++        return;
++    if (that->iwx_check_rfkill(sc) == 0) {
++        XYLog("%s RF_KILL released (polled); restarting the card\n", __FUNCTION__);
++        task_add(systq, &sc->init_task);
++        return;
++    }
++    rfkillPollArm(sc);
++}
+ static bool mccProbeNoticePending;
+ // AWDL on channel 149: the firmware's own country notice, answered at startup.
+ static bool awdlCountryDiscovery, awdlCountryScanDone, awdlCountryNoticeSeen, awdlCountryAnswerPending;
+@@ -8347,6 +8374,7 @@ static void awdlStopTimers()
+     timeout_free(&awdlCoexTimer);
+     timeout_free(&awdlRxTimer);
+     timeout_free(&awdlSchedFollowTimer);
++    timeout_free(&rfkillPollTimer);
+     task_del(systq, &awdlSchedFollowTaskEntry);
+     task_del(systq, &awdlCoexTxTaskEntry);
+     task_del(systq, &awdlCoexTaskEntry);
+@@ -22419,7 +22447,8 @@ iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count)
+     if (r1 & IWX_CSR_INT_BIT_RF_KILL) {
+         handled |= IWX_CSR_INT_BIT_RF_KILL;
+         XYLog("%s RF_KILL has been toggled\n", __FUNCTION__);
+-        that->iwx_check_rfkill(sc);
++        if (that->iwx_check_rfkill(sc))
++            rfkillPollArm(sc);
+         { itlFwNoteRestart(6); task_add(systq, &sc->init_task); }
+         rv = 1;
+         goto out_ena;
+@@ -22563,7 +22592,9 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
+     }
+     
+     if (inta_hw & IWX_MSIX_HW_INT_CAUSES_REG_RF_KILL) {
+-        that->iwx_check_rfkill(sc);
++        XYLog("%s RF_KILL has been toggled (MSI-X)\n", __FUNCTION__);
++        if (that->iwx_check_rfkill(sc))
++            rfkillPollArm(sc);
+         { itlFwNoteRestart(10); task_add(systq, &sc->init_task); }
+     }
+     
+@@ -24141,6 +24172,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
+     ic->ic_opmode = IEEE80211_M_STA;    /* default to BSS mode */
+     {
+         int dummy;
++        timeout_set(&rfkillPollTimer, rfkillPollTimeout, sc);
+         mccProbe = PE_parse_boot_argn("-itlmccprobe", &dummy, sizeof(dummy));
+         if (mccProbe)
+             timeout_set(&mccProbeTimer, mccProbeTimeout, sc);
+diff --git a/itlwm/hal_iwx/ItlIwx.hpp b/itlwm/hal_iwx/ItlIwx.hpp
+index ab5f2b2..ee91eed 100644
+--- a/itlwm/hal_iwx/ItlIwx.hpp
++++ b/itlwm/hal_iwx/ItlIwx.hpp
+@@ -519,6 +519,7 @@ public:
+     bool    awdlBaTxQueueFull(struct iwx_softc *);
+     void    awdlCountryScan(struct iwx_softc *);
+     static void    mccProbeTimeout(void *);
++    static void    rfkillPollTimeout(void *);
+     int    iwx_send_temp_report_ths_cmd(struct iwx_softc *);
+     int    iwx_init_hw(struct iwx_softc *);
+     int    iwx_init(struct _ifnet *);
+-- 
+2.50.1 (Apple Git-155)
+

@@ -1,0 +1,39 @@
+--- a/MusicSoftKE.cpp
++++ b/MusicSoftKE.cpp
+@@ -31,17 +31,24 @@
+ 
+ static IORegistryEntry *gDTRoot = nullptr;
+ static mach_vm_address_t orgCopyPropChar = 0, orgCopyPropSym = 0, orgCopyPropPlaneChar = 0, orgCopyPropPlaneSym = 0;
++#ifdef DEBUG
+ static volatile SInt32 gServed = 0;
++#endif
+ 
+ static bool shouldSpoof(const IORegistryEntry *that, const char *key) {
+ 	if (that == nullptr || that != gDTRoot || key == nullptr || strcmp(key, "board-id") != 0)
+ 		return false;
+ 	char name[32] = {0};
+ 	proc_selfname(name, sizeof(name));
+-	if (strcmp(name, kTargetProc) != 0)
++	if (strcmp(name, kTargetProc) != 0) {
++		DBGLOG("msoftke", "board-id read by %s (pid %d), passed through", name, proc_selfpid());
+ 		return false;
++	}
++#ifdef DEBUG
+ 	if (OSIncrementAtomic(&gServed) < 3)
+ 		IOLog("MusicSoftKE: board-id spoofed for %s (pid %d)\n", name, proc_selfpid());
++	DBGLOG("msoftke", "board-id spoofed for %s (pid %d), count %d", name, proc_selfpid(), (int)gServed);
++#endif
+ 	return true;
+ }
+ 
+@@ -87,7 +94,10 @@
+ 		return;
+ 	}
+ 	gDTRoot->setProperty("musicsoftke-active", kOSBooleanTrue);
++	DBGLOG("msoftke", "routed copyProperty: %llx %llx %llx %llx", orgCopyPropChar, orgCopyPropSym, orgCopyPropPlaneChar, orgCopyPropPlaneSym);
++#ifdef DEBUG
+ 	IOLog("MusicSoftKE: active, board-id for '%s' -> %s\n", kTargetProc, kSpoofBoardId);
++#endif
+ }
+ 
+ static const char *bootargOff[]   {"-musicsoftkeoff"};

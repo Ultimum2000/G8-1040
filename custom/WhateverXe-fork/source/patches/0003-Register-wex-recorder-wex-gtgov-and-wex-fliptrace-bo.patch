@@ -1,0 +1,29 @@
+From 09a0618a2d30fc3e6356042b84842f3d04ab0022 Mon Sep 17 00:00:00 2001
+From: Ultimum2000 <356450350+Ultimum2000@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 19:50:47 +0000
+Subject: [PATCH 03/13] Register -wex-recorder, -wex-gtgov and -wex-fliptrace
+ boot arguments
+
+The recorder's BOOT fingerprint probes all three; the boot-arguments
+test requires every checkKernelArgument name in the fixture.
+---
+ tests/fixtures/boot_argument_names.json | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/tests/fixtures/boot_argument_names.json b/tests/fixtures/boot_argument_names.json
+index 9720e0e..aee623e 100644
+--- a/tests/fixtures/boot_argument_names.json
++++ b/tests/fixtures/boot_argument_names.json
+@@ -129,6 +129,9 @@
+     "-tglholdrenderwake"
+   ],
+   "-wex-noccs": [],
++  "-wex-recorder": [],
++  "-wex-gtgov": [],
++  "-wex-fliptrace": [],
+   "-wex-tc-aux": [
+     "-tgltc-aux"
+   ],
+-- 
+2.34.1
+

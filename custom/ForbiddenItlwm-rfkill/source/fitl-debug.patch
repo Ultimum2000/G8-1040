@@ -1,0 +1,45 @@
+diff --git a/itl80211/openbsd/net80211/ieee80211.c b/itl80211/openbsd/net80211/ieee80211.c
+index 99b659e..d47ab35 100644
+--- a/itl80211/openbsd/net80211/ieee80211.c
++++ b/itl80211/openbsd/net80211/ieee80211.c
+@@ -71,8 +71,12 @@
+ #include <net80211/ieee80211_priv.h>
+ 
+ #ifdef IEEE80211_DEBUG
++#ifdef ITL_DEBUG_BUILD
++int	ieee80211_debug = 1;
++#else
+ int	ieee80211_debug = 0;
+ #endif
++#endif
+ 
+ ///compat for undefined symbols
+ int _stop(struct kmod_info*, void*) {
+diff --git a/tools/build.py b/tools/build.py
+index 2e34c0a..8e2c0cc 100644
+--- a/tools/build.py
++++ b/tools/build.py
+@@ -31,7 +31,7 @@ def sources():
+     return [R/n for n in names]
+ def main():
+     a=argparse.ArgumentParser();a.add_argument('--out',type=Path,default=R/'build');a.add_argument('-j',type=int,default=8)
+-    a.add_argument('--target',choices=sorted(TARGETS),default='tahoe');a=a.parse_args();T=TARGETS[a.target]
++    a.add_argument('--debug',action='store_true',help='net80211 debug log lines on, DEBUG defined');a.add_argument('--target',choices=sorted(TARGETS),default='tahoe');a=a.parse_args();T=TARGETS[a.target]
+     out=a.out;obj=out/'obj';obj.mkdir(parents=True,exist_ok=True)
+     fw=R/'include/FwBinary.cpp'
+     if not fw.exists():subprocess.run([sys.executable,R/'scripts/zlib_compress_fw.py',fw,str(R/'itlwm/firmware')+'/'],check=True)
+@@ -52,6 +52,7 @@ __attribute__((visibility("hidden"))) int _kext_apple_cc=__APPLE_CC__;
+     base=['xcrun','clang','-arch','x86_64','-O1','-g0','-mmacosx-version-min=10.15','-mkernel','-nostdinc','-fno-builtin','-fno-common','-DKERNEL','-DKERNEL_PRIVATE','-DDRIVER_PRIVATE','-DAPPLE','-DNeXT',
+       '-D__IO80211_TARGET='+T['io80211'],*(['-DAIRPORT_WCL','-DAIRPORT_VTD'] if T.get('wcl',True) else []),'-DAIRPORT','-D__PRIVATE_SPI__','-DIO80211FAMILY_V2','-DIEEE80211_STA_ONLY','-DITLWM_VERSION="2.4.1"','-DGIT_COMMIT="_forbidden"',
+       '-DITL_FORBIDDEN_BUILD="'+T['marker']+'"','-ftrivial-auto-var-init=zero','-fstack-protector-strong','-w','-include',str(R/'itlwm/PrivateSPI.pch'),'-I'+str(sdk/'Headers')]
++    if a.debug:base+=['-DDEBUG=1','-DITL_DEBUG_BUILD=1']
+     for d in ('itl80211/openbsd','itl80211','include'):base+=['-isystem',str(R/d)]
+     for d in dirs:base+=['-iquote',str(d)]
+     def compile(src):
+@@ -80,5 +81,5 @@ __attribute__((visibility("hidden"))) int _kext_apple_cc=__APPLE_CC__;
+             return v.replace('$(PRODUCT_NAME)',NAME).replace('$(PRODUCT_BUNDLE_IDENTIFIER)',ID).replace('$(MODULE_VERSION)',VER).replace('$(EXECUTABLE_NAME)',NAME).replace('$(PRODUCT_BUNDLE_PACKAGE_TYPE)','KEXT').replace('$(DEVELOPMENT_LANGUAGE)','en')
+         return v
+     (kext/'Info.plist').write_bytes(plistlib.dumps(sub(p)))
+-    print('built',a.target,exe,exe.stat().st_size,hashlib.sha256(exe.read_bytes()).hexdigest()[:16])
++    print('built',a.target,'DEBUG' if a.debug else 'RELEASE',exe,exe.stat().st_size,hashlib.sha256(exe.read_bytes()).hexdigest()[:16])
+ if __name__=='__main__':main()

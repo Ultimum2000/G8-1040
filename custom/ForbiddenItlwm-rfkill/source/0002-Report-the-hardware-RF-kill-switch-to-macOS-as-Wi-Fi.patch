@@ -1,0 +1,107 @@
+From 3bdb706dde2b036865154db916d37b4b5bc812fb Mon Sep 17 00:00:00 2001
+From: local <local@localhost>
+Date: Sun, 6 Dec 2026 13:25:47 -0600
+Subject: [PATCH 2/2] Report the hardware RF-kill switch to macOS as Wi-Fi
+ power off/on
+
+---
+ ForbiddenItlwm/AirportItlwmV2.cpp         | 10 ++++++----
+ ForbiddenItlwm/WCL/WCL.cpp                | 15 ++++++++++++++-
+ itl80211/openbsd/net80211/ieee80211_var.h |  2 ++
+ itlwm/hal_iwx/ItlIwx.cpp                  |  6 ++++++
+ 4 files changed, 28 insertions(+), 5 deletions(-)
+
+diff --git a/ForbiddenItlwm/AirportItlwmV2.cpp b/ForbiddenItlwm/AirportItlwmV2.cpp
+index fd42be5..814c79c 100644
+--- a/ForbiddenItlwm/AirportItlwmV2.cpp
++++ b/ForbiddenItlwm/AirportItlwmV2.cpp
+@@ -3407,10 +3407,12 @@ getPOWER(OSObject *object,
+         return kIOReturnError;
+     pd->version = APPLE80211_VERSION;
+     pd->num_radios = 4;
+-    pd->power_state[0] = power_state;
+-    pd->power_state[1] = power_state;
+-    pd->power_state[2] = power_state;
+-    pd->power_state[3] = power_state;
++    // A hardware RF-kill switch (airplane key) reads as radio power off, like the switch itself.
++    uint32_t state = fHalService->get80211Controller()->ic_hw_rfkill ? APPLE80211_POWER_OFF : power_state;
++    pd->power_state[0] = state;
++    pd->power_state[1] = state;
++    pd->power_state[2] = state;
++    pd->power_state[3] = state;
+     return kIOReturnSuccess;
+ }
+ 
+diff --git a/ForbiddenItlwm/WCL/WCL.cpp b/ForbiddenItlwm/WCL/WCL.cpp
+index a8f5e18..ae05c7d 100644
+--- a/ForbiddenItlwm/WCL/WCL.cpp
++++ b/ForbiddenItlwm/WCL/WCL.cpp
+@@ -834,7 +834,8 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
+     // Firmware initialization runs on systq, outside the native PostOffice gate.
+     // Serialize only lifecycle notifications; never run synchronous WCL ioctls here.
+     if ((code == IEEE80211_EVT_DRIVER_RESET_BEGIN || code == IEEE80211_EVT_DRIVER_READY ||
+-         code == IEEE80211_EVT_DRIVER_STOPPED) && !instance->getWorkQueue()->inGate()) {
++         code == IEEE80211_EVT_DRIVER_STOPPED || code == IEEE80211_EVT_RFKILL_CHANGED) &&
++        !instance->getWorkQueue()->inGate()) {
+         _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(12),
+                                 reinterpret_cast<void *>(uintptr_t(code)));
+         return;
+@@ -844,6 +845,18 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
+         case IEEE80211_EVT_COUNTRY_CODE_UPDATE:
+             deferWCLCountryUpdate();
+             break;
++        case IEEE80211_EVT_RFKILL_CHANGED: {
++            // Hardware RF-kill changed: announce a power change, so macOS re-reads POWER (getPOWER
++            // reports off while the switch is on) and shows Wi-Fi as off instead of "not connected".
++            struct apple80211_power_data pd = {};
++            pd.version = APPLE80211_VERSION;
++            pd.num_radios = 4;
++            for (int i = 0; i < 4; i++)
++                pd.power_state[i] = ic->ic_hw_rfkill ? APPLE80211_POWER_OFF : APPLE80211_POWER_ON;
++            XYLog("%s: RF-kill %s, posting POWER_CHANGED\n", __FUNCTION__, ic->ic_hw_rfkill ? "on" : "off");
++            instance->postMessage(this, APPLE80211_M_POWER_CHANGED, &pd, sizeof(pd), true);
++            break;
++        }
+         case IEEE80211_EVT_DRIVER_RESET_BEGIN: {
+             portAuthorized = false;
+             updateWCLLinkQuality(true);
+diff --git a/itl80211/openbsd/net80211/ieee80211_var.h b/itl80211/openbsd/net80211/ieee80211_var.h
+index 33ecd81..40f6a01 100644
+--- a/itl80211/openbsd/net80211/ieee80211_var.h
++++ b/itl80211/openbsd/net80211/ieee80211_var.h
+@@ -449,6 +449,7 @@ struct ieee80211com {
+     void            (*ic_update_chw)(struct ieee80211com *);
+ #ifdef AIRPORT_WCL
+     bool ic_wcl_mac_reconfig;
++    bool ic_hw_rfkill;    // hardware RF-kill (W_DISABLE) asserted; reported to macOS as radio power off
+     bool ic_wcl_enterprise;
+     bool ic_wcl_join_requested;
+     bool ic_wcl_scan_requested;
+@@ -704,6 +705,7 @@ struct ieee80211_ess {
+ #define IEEE80211_EVT_DRIVER_READY 6
+ #define IEEE80211_EVT_DRIVER_STOPPED 7
+ #define IEEE80211_EVT_DRIVER_RESET_BEGIN 8
++#define IEEE80211_EVT_RFKILL_CHANGED 9
+ struct ieee80211_beacon_event {
+     const struct ieee80211_node *node;
+     const uint8_t *ies;
+diff --git a/itlwm/hal_iwx/ItlIwx.cpp b/itlwm/hal_iwx/ItlIwx.cpp
+index a23cb9e..f137820 100644
+--- a/itlwm/hal_iwx/ItlIwx.cpp
++++ b/itlwm/hal_iwx/ItlIwx.cpp
+@@ -3563,6 +3563,12 @@ iwx_check_rfkill(struct iwx_softc *sc)
+     }
+     
+     XYLog("%s RF_KILL hw: %d\n", __FUNCTION__, rv);
++    // Tell the macOS side when the hardware switch changes, so it can show the radio as off.
++    if (sc->sc_ic.ic_hw_rfkill != (rv != 0)) {
++        sc->sc_ic.ic_hw_rfkill = (rv != 0);
++        if (sc->sc_ic.ic_event_handler)
++            sc->sc_ic.ic_event_handler(&sc->sc_ic, IEEE80211_EVT_RFKILL_CHANGED, NULL);
++    }
+ 
+     splx(s);
+     return rv;
+-- 
+2.50.1 (Apple Git-155)
+

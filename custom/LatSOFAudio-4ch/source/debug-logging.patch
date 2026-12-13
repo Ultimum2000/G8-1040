@@ -1,0 +1,161 @@
+diff -ru a/kext/LatSOFAudio/LatSOFAudioDevice.cpp LatSOFAudio/LatSOFAudioDevice.cpp
+--- a/kext/LatSOFAudio/LatSOFAudioDevice.cpp	2026-12-09 19:58:31
++++ b/kext/LatSOFAudio/LatSOFAudioDevice.cpp	2026-12-09 19:58:33
+@@ -40,6 +40,12 @@
+ // behaviour. The retry engine re-reads it on every attempt (~1.5 s), which is
+ // what makes the loop free.
+ #include <sys/sysctl.h>
++// DEBUG builds (-DLATSOF_DEBUG) trace stream start/stop, power changes, DSP recovery and IPC errors.
++#ifdef LATSOF_DEBUG
++#define LSDBG(fmt, x...) IOLog("LatSOF[dbg]: " fmt "\n", ##x)
++#else
++#define LSDBG(fmt, x...) do { } while (0)
++#endif
+ 
+ #define LAB_MAX 1024
+ static char gLabBuf[LAB_MAX];
+@@ -1683,6 +1689,7 @@
+ }
+ 
+ bool LatSOFAudioDevice::initDSP() {
++    LSDBG("initDSP: hwReady=%d", hwReady);
+     volatile UInt8 *hda = hdaBase;
+     volatile UInt8 *dsp = dspBase;
+     if (!hda || !dsp) return false;
+@@ -3713,9 +3720,12 @@
+                     for (UInt32 i = 0; i < msgSize; i += 4)
+                         wr32(ob, i, *(UInt32 *)(src + i));
+                     wr32(dsp, IPC_HIPCIDR, IPC_BUSY);
+-                    if (!poll32(dsp, IPC_HIPCIDA, IPC_DONE, IPC_DONE, 500000))
++                    if (!poll32(dsp, IPC_HIPCIDA, IPC_DONE, IPC_DONE, 500000)) {
++                        LSDBG("IPC cmd 0x%08x size %u: TIMEOUT", msgSize >= 8 ? (unsigned)*(UInt32 *)(src + 4) : 0, (unsigned)msgSize);
+                         return 0xFFFFFFFF;
++                    }
+                     UInt32 replyErr = rd32(ob, 8);
++                    LSDBG("IPC cmd 0x%08x size %u: reply 0x%08x", msgSize >= 8 ? (unsigned)*(UInt32 *)(src + 4) : 0, (unsigned)msgSize, (unsigned)replyErr);
+                     wr32(dsp, IPC_HIPCIDA, rd32(dsp, IPC_HIPCIDA) | IPC_DONE);
+                     wr32(dsp, IPC_HIPCCTL, rd32(dsp, IPC_HIPCCTL) | 0x02);
+                     return (replyErr != 0) ? replyErr : 0;
+@@ -4042,6 +4052,7 @@
+ // (unlike a hardware SD_CTL.RUN clear, which crashed the DSP via the HAL's
+ // StopIO/StartIO/PCM_PARAMS storm).
+ void LatSOFAudioDevice::handleClamshellChangeGated(bool closed) {
++    LSDBG("clamshell closed=%d", closed);
+     if (flagsBuf) {
+         uint8_t *f = (uint8_t *)flagsBuf->getBytesNoCopy();
+         f[kLatSOF_FlagOff_ClamshellMuted] = closed ? 1 : 0;
+@@ -4062,6 +4073,7 @@
+ }
+ 
+ void LatSOFAudioDevice::shutdownDSPGated() {
++    LSDBG("shutdownDSP: hwReady=%d", hwReady);
+     if (!hdaBase || !dspBase) return;
+ 
+     // Silence first, teardown second — prevents the DMA-ring-loop artefact.
+@@ -4129,6 +4141,7 @@
+ // the retry statics here is race-free by the same argument as everywhere
+ // else in this file.
+ void LatSOFAudioDevice::scheduleDspRecovery(const char *reason) {
++    LSDBG("scheduleDspRecovery: %s", reason ? reason : "(null)");
+     if (!pciDevice || !hdaBase || !dspBase) return;   // teardown — nothing to recover
+     // patch-27b: bounded episodes. Without this cap, a rebuild that
+     // "succeeds" against a dead mailbox followed by a failed re-arm would
+@@ -4157,6 +4170,7 @@
+ 
+ // Fast, MMIO-poll-free sleep teardown. See header for rationale.
+ void LatSOFAudioDevice::shutdownForSleepGated() {
++    LSDBG("shutdownForSleep: isPlaying=%d isCapturing=%d", isPlaying, isCapturing);
+     // fastMute already guards sharedDmaBuf/i2cBase, safe if not alloc'd.
+     fastMute();
+     // State reset only. PCI D3 (driven by IOKit PM after we return) powers
+@@ -4176,6 +4190,7 @@
+ }
+ 
+ IOReturn LatSOFAudioDevice::setPowerStateGated(unsigned long powerStateOrdinal) {
++    LSDBG("setPowerState %lu", powerStateOrdinal);
+     if (powerStateOrdinal == 0) {
+         // Sleep — use the fast path to prevent MMIO hang-on-sleep.
+         gSleptOnce = true;            // see the latch comment: real wakes only
+@@ -4285,6 +4300,7 @@
+ // hook to pre-mute while userspace is still alive, minimising the audible
+ // DMA-loop window.
+ void LatSOFAudioDevice::handleWillSleepGated() {
++    LSDBG("willSleep");
+     gSleepImminent = true;   // round 4: park the resume executor (see latch)
+     fastMute();
+ }
+@@ -4335,6 +4351,7 @@
+ }
+ 
+ void LatSOFAudioDevice::stop(IOService *provider) {
++    LSDBG("stop");
+     if (powerNotifier) {
+         powerNotifier->remove();
+         powerNotifier = nullptr;
+@@ -4769,6 +4786,7 @@
+ // ==================== Playback Control (called by UserClient) ====================
+ 
+ IOReturn LatSOFAudioDevice::startPlaybackGated() {
++    LSDBG("startPlayback: hwReady=%d isPlaying=%d", hwReady, isPlaying);
+     if (!hwReady || !sharedDmaBuf || !sharedBdlBuf) return kIOReturnNotReady;
+     // Stop first if already playing (allows jack re-detection)
+     if (isPlaying) stopPlaybackGated();
+@@ -4953,6 +4971,7 @@
+ }
+ 
+ IOReturn LatSOFAudioDevice::stopPlaybackGated() {
++    LSDBG("stopPlayback: isPlaying=%d", isPlaying);
+     if (!isPlaying) return kIOReturnSuccess;
+ 
+     // Stop DMA first
+@@ -5010,6 +5029,7 @@
+ // ==================== Capture Control ====================
+ 
+ IOReturn LatSOFAudioDevice::startCaptureGated() {
++    LSDBG("startCapture: hwReady=%d isCapturing=%d", hwReady, isCapturing);
+     if (!hwReady || !capDmaBuf || !capBdlBuf) {
+         // patch-26: a refused start is a DEMAND, not a no-op. The plugin
+         // ignores this return, marks IO as running, and only re-issues
+@@ -5189,6 +5209,7 @@
+ }
+ 
+ IOReturn LatSOFAudioDevice::stopCaptureGated() {
++    LSDBG("stopCapture: isCapturing=%d", isCapturing);
+     // patch-26: an explicit stop is an unambiguous statement of intent, even
+     // while hwReady is false. Clearing the wake latch here closes the case
+     // where the recording app quits during the retry window: its StopCapture
+@@ -5232,6 +5253,7 @@
+     };
+     sendCapIpc(0x60050000); // TRIG_STOP
+     sendCapIpc(0x60030000); // PCM_FREE
++    LSDBG("stopCapture: IPC %s", stopIpcOk ? "ok" : "TIMEOUT");
+     if (!stopIpcOk) scheduleDspRecovery("capture stop IPC timeout");
+ 
+     // LATITUDE FORK: post-run snapshot BEFORE the ring is cleared —
+@@ -5352,6 +5374,7 @@
+ // this covers the family world, whose pause cleared isCapturing before the
+ // sleep latch-OR could see it).
+ IOReturn LatSOFAudioDevice::s_engineRequestResume(OSObject *o, void *, void *, void *, void *) {
++    LSDBG("engineRequestResume");
+     auto *self = static_cast<LatSOFAudioDevice *>(o);
+     gEngineResumePending = true;
+     gEngineResumeTries = 0;
+--- a/kext/build.sh	2026-12-09 19:58:31
++++ b/kext/build.sh	2026-12-09 19:58:33
+@@ -14,6 +14,7 @@
+ # userspace .c dropped into the kext source dir would get compiled into
+ # the kernel binary and the link would fail (or worse, "succeed").
+ set -e
++EXTRA=(); [[ "$1" == debug ]] && EXTRA=(-DLATSOF_DEBUG=1)   # build.sh [release|debug]
+ NAME=LatSOFAudio
+ TOOL=latsof-default-input
+ ROOT=${0:A:h}
+@@ -46,7 +47,7 @@
+   -DKERNEL -I$KH -isystem $KH -c $INFO -o $TMP/kmod_info.o
+ 
+ set -- $SRC/*.cpp(N) $SRC/*.c(N)  $SRC/*.s(N)
+-clang++ -arch x86_64 -std=gnu++17 -O2 -Wno-deprecated-declarations \
++clang++ $EXTRA -arch x86_64 -std=gnu++17 -O2 -Wno-deprecated-declarations \
+   -mkernel -nostdlib -nostdinc -nostdinc++ \
+   -fno-builtin -fno-exceptions -fno-rtti -fno-common -fapple-kext \
+   -mmacosx-version-min=14.0 \
