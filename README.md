@@ -59,6 +59,8 @@ HP's embedded controller (EC) uses 16-bit fields that macOS's EC driver rejects,
 
 macOS and Windows report different battery health on the same battery (the author's read ~90 % in macOS, 74.5 % in a Windows battery report). Trust Windows' number.
 
+Tested with the larger of the G8's two battery options. The smaller battery is untested but expected to work: the SSDTs read the same EC fields, and capacity comes from the battery itself.
+
 ## Sleep and hibernate
 
 S3 sleep is broken in HP's firmware on this model: it doesn't resume on any OS. Pick one of these.

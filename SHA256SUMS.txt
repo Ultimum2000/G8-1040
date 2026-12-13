@@ -175,7 +175,7 @@ d729d7ba0def0e3c71ded9b4908a1752ac4784c93e631fc7f07fcf7b9fdf89e2  ./EFI-RELEASE/
 9ef21f9d846a992c030fa5858736a6d9efa70a3b4ad88b8d747338bb457b14d4  ./EFI-RELEASE/EFI/OC/OpenCore.efi
 6b9e9ebc416cf2983e0d9610cd155d2d1327549a9c210a4a91fbcfc16a4fde84  ./EFI-RELEASE/EFI/OC/config.plist
 59affe9b4ad8cbfe34277c95efb419320a43b70483b150eca0e4cf1d28acb27a  ./MANIFEST.md
-3f0cfc0ac9e48ec8c4e6ed7f1f9de91806f79d6c2ecfe6949e795646f0a648e2  ./README.md
+ace64df7be99d34b523f1c12ca04c897c7fc963a954fc19f1b265c4870ba6189  ./README.md
 0f91265d4a138ee9782fd42e1a18f52050a8fc0adacecec198313847abb0075d  ./custom/AppleALC-layout41/AppleALC.kext/Contents/Info.plist
 d94e4bcd39819cde236b8c29b13b5b35d4d5abe8ce9f8c76b14416969079a84e  ./custom/AppleALC-layout41/AppleALC.kext/Contents/MacOS/AppleALC
 bca3c4bb82346c6f4bfe97946d6c1aa59b720ee0587bcb93347aeb52abe628fd  ./custom/AppleALC-layout41/source/0001-ALC285-layout-41-HP-EliteBook-x360-1040-G8.patch
