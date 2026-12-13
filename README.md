@@ -77,7 +77,7 @@ sudo pmset -a powernap 0 tcpkeepalive 0   # optional: fewer scheduled wake-ups
 `standby 1` matters: with `standby 0` macOS takes the broken S3 path and won't come back.
 Each wake is a full power-on (POST plus about 20-45 s), and macOS still wakes itself now and then for maintenance.
 
-**Known unsolved issue (RTC):** on the author's unit the real-time clock stops or crawls whenever the laptop is fully powered off, under Windows too, so it's a hardware fault in the board's clock power path. After a long hibernate the clock is behind until macOS syncs over the network, and sometimes HP's POST shows an RTC error. Your unit may not have this. `RTCMemoryFixup` with `rtcfx_exclude=80-AB` is included and harmless, but it doesn't fix this. To correct the clock right away: `sudo sntp -sS time.apple.com`.
+**Unresolved real-time clock (RTC) issue.** On the test laptop, the clock stops or runs slowly while the laptop is powered off. This has also happened under Windows. The cause is still unknown. After a long hibernation, the clock can be behind until macOS syncs over the network. HP sometimes reports an RTC error at startup. The included `RTCMemoryFixup` setting (`rtcfx_exclude=80-AB`) has not resolved the drift. To resync the clock manually, run `sudo sntp -sS time.apple.com` with an internet connection.
 
 **Option B: standard sleep (display off, system stays on).** The screen turns off and the machine stays running (S0, nothing written to disk), so waking is instant and the RTC problem never comes up. It uses more battery than hibernate. Real system sleep must be turned off, including on lid close, because macOS's normal sleep goes through the broken S3 path:
 
