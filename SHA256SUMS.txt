@@ -175,7 +175,7 @@ d729d7ba0def0e3c71ded9b4908a1752ac4784c93e631fc7f07fcf7b9fdf89e2  ./EFI-RELEASE/
 9ef21f9d846a992c030fa5858736a6d9efa70a3b4ad88b8d747338bb457b14d4  ./EFI-RELEASE/EFI/OC/OpenCore.efi
 6b9e9ebc416cf2983e0d9610cd155d2d1327549a9c210a4a91fbcfc16a4fde84  ./EFI-RELEASE/EFI/OC/config.plist
 1f600af277b45e605ac702c5c752b87fe4722c4f1a7808bb5da215668c8a79c0  ./MANIFEST.md
-d0411e465be9aedda27c9414933e6b6804b6401552e4bcecc61436d57d52449c  ./README.md
+73af7801fb1833cc7388f51a54515d6a3d1d73839168a22298630874f00609a9  ./README.md
 0f91265d4a138ee9782fd42e1a18f52050a8fc0adacecec198313847abb0075d  ./custom/AppleALC-layout41/AppleALC.kext/Contents/Info.plist
 d94e4bcd39819cde236b8c29b13b5b35d4d5abe8ce9f8c76b14416969079a84e  ./custom/AppleALC-layout41/AppleALC.kext/Contents/MacOS/AppleALC
 bca3c4bb82346c6f4bfe97946d6c1aa59b720ee0587bcb93347aeb52abe628fd  ./custom/AppleALC-layout41/source/0001-ALC285-layout-41-HP-EliteBook-x360-1040-G8.patch
@@ -223,7 +223,7 @@ da33d6567d1f7720010a0efc76a7e56e397a95a6fd40015e298c11556aa28e3e  ./custom/Table
 25cbc4f28709bf8e2f7bd77742c2c1543e3458cc713d5d18c523f50b964d1cd2  ./custom/TabletSwitch/source/src/kmod_info.c
 8fe2ee6534f461e1e688913dad87f6d7197af809d23739168165d0b63fddc683  ./custom/WhateverXe-fork/debug/WhateverXe.kext.dSYM/Contents/Info.plist
 54b6bb604a1ba9987479dfc9ddd91e2c97f9263a7fed45030d4db119bd833339  ./custom/WhateverXe-fork/debug/WhateverXe.kext.dSYM/Contents/Resources/DWARF/WhateverXe
-50889e8f2d84df3f2cef299499181712428411cca567d693622c46f3209d1bb4  ./custom/WhateverXe-fork/debug/WhateverXe.kext.dSYM/Contents/Resources/Relocations/x86_64/WhateverXe.yml
+48ad2f0d58bcaab51091e400452ff9e4e5ad383675000096a6a04911b5602bf1  ./custom/WhateverXe-fork/debug/WhateverXe.kext.dSYM/Contents/Resources/Relocations/x86_64/WhateverXe.yml
 36b93bb1ae4a37249c367d23cdf23ed7de1022b8ea349044b9ae2f7f2d8fa554  ./custom/WhateverXe-fork/debug/WhateverXe.kext/Contents/Info.plist
 69c7c4d6ac2fbe8c1955f0efb7b5af9204fdbc580a7b66733d63911bfcad897a  ./custom/WhateverXe-fork/debug/WhateverXe.kext/Contents/MacOS/WhateverXe
 df8432acee10d1ace8598459332f191e11ab12ba7ea25ea19bb59c253f0232d3  ./custom/WhateverXe-fork/debug/build-manifest.json

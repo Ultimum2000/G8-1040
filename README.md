@@ -174,6 +174,10 @@ Boot `EFI-DEBUG`, reproduce, then run `bash tools/g8-diag-dump.sh` (no sudo). It
 with boot-args, loaded kexts, driver state, the relevant kernel log, and the panic/GPU-reset reports of the last 7 days.
 It leaves out serials, UUIDs and MAC addresses. Also attach `EFI/opencore-*.txt` from the ESP if boot itself fails.
 
+## AI-assisted development
+
+I built this setup with help from Anthropic’s Claude and OpenAI’s Codex. I used both for driver development, debugging, ACPI patches, and documentation. I tested the setup on my own EliteBook x360 1040 G8. Some features are still experimental, and I welcome test results from other G8 owners.
+
 ## Credits
 
 acidanthera (OpenCore, Lilu, AppleALC, VirtualSMC, HibernationFixup, RTCMemoryFixup, NVMeFix, AMFIPass),
