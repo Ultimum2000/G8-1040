@@ -1,6 +1,6 @@
 # OpenCore EFI for the HP EliteBook x360 1040 G8 (macOS Tahoe 26.7.2)
 
-> **Download:** the EFI folders are on the [Releases](../../releases) page: `G8-EFI-RELEASE-v1.0.zip`, `G8-EFI-DEBUG-v1.0.zip`, and `G8-custom-kexts-v1.0.zip` (release and debug builds of every custom kext). This repo holds the docs, tools and source.
+> **Download:** the EFI folders are on the [Releases](https://github.com/Ultimum2000/G8-1040/releases) page: `G8-EFI-RELEASE-v1.0.zip`, `G8-EFI-DEBUG-v1.0.zip`, and `G8-custom-kexts-v1.0.zip` (release and debug builds of every custom kext). This repo holds the docs, tools and source.
 >
 > Built from the author's daily-driver config (v61.14).
 
