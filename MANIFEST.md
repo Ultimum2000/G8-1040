@@ -1,6 +1,6 @@
-# MANIFEST (draft)
+# G8 v1.1 manifest
 
-Built from live config v61.14 (sha ff787edc...). Upstream kexts are the exact binaries from the live ESP (12-06 ESP backup); custom ones are the installed builds, checked by sha.
+The public v1.0 EFI supplies the sanitized config, ACPI and non-graphics components. Both variants use the v61.22 WhateverXe release binary.
 OpenCore 1.0.8 binaries are the official acidanthera release zips (live ESP matches them byte for byte).
 
 ## Kexts in EFI (both variants identical)
@@ -29,15 +29,15 @@ OpenCore 1.0.8 binaries are the official acidanthera release zips (live ESP matc
 | VoodooI2C.kext | 2.9.1 | `d3362d39e5ff` |
 | VoodooI2CHID.kext | 1.0 | `6eeb108e59ca` |
 | VoodooPS2Controller.kext | 2.3.7 | `f78d6bf95fb4` |
-| WhateverXe.kext | 0.8.6 | `3c61910da4e2` |
+| WhateverXe.kext | 0.8.6 | `105f1e522c25` |
 
-## Custom components (ours): release + debug builds (Mac build 2026-12-10, nothing boot-tested)
+## Custom components
 
-Each folder has `release/`, `debug/` and `source/`. Debug builds log more; some need a boot-arg for the full log.
+The custom ZIP contains binaries. Source is in this repository. Debug builds log more; some need a boot-arg for the full log.
 
 | Component | release | debug | Debug boot-arg | Source |
 |---|---|---|---|---|
-| WhateverXe fork 0.8.6 | `3c61910d` (= the EFI build, from commit 5625423, now 46d4ba5 after the author rewrite) | `69c7c4d6` + dSYM | `-wexdbg` | full branch as git bundle (tgl-scanline-kick @ 46d4ba5) + 13 patches on b00t0x main 30f6604 |
+| WhateverXe fork 0.8.6 | `105f1e52` (both EFIs) | `13b29d3b` (separate, no dSYM) | `-wexdbg` | [v1.0 bundle plus v1.1 patch](custom/WhateverXe-fork/source/README.md) |
 | TabletSwitch 0.1.0 + SSDT-TBSW | `d0f51dd3` (rebuild = shipped) | `09e92c0e` (logs notifies + TMOD reads) | none | cpp, build.sh, debug patch, SSDT-TBSW.dsl |
 | MusicSoftKE 0.1.0 | `0b9773d5` (NEW, quieter than the EFI's `6c9fe657`; untested) | `071f96e0` | `-musicsoftkedbg` | cpp, build.sh, debug/release patch |
 | ForbiddenItlwm 0.7.0-alpha.2 + RF-kill | `12a50675` (rebuild = shipped) | `5cf7aa9d` | `-itllog` | RF-kill patches (upstream PRs #144/#146) + debug patch |
@@ -46,15 +46,15 @@ Each folder has `release/`, `debug/` and `source/`. Debug builds log more; some 
 | SSDTs | .aml in EFI | n/a | | only EC1213, ODVP, TBSW have .dsl so far |
 | tools/g8-diag-dump.sh | one-command log/diagnostic dump | | | |
 
-## Removed vs the live config
+## Public configuration
 - PlatformInfo serial, MLB, SystemUUID, ROM blanked (run tools/set-smbios.sh).
 - Misc > Entries: the Ubuntu entry (held this machine's disk GUIDs).
 - Disabled leftovers: CodecCommander, AX201ProductName, OpenCanopy.
 - Custom picker removed (ships the stock OpenCore picker): no OpenPanels.efi, OpenNtfsDxe.efi or Resources/Panels; PickerMode Builtin, Timeout 10, AllowSetDefault true (Ctrl+Enter sets the default).
 - MusicSoftKE bundle ID is `org.g8hackintosh.MusicSoftKE` (renamed in the kext's Info.plist and kmod name; code unchanged).
 - Our SSDTs (BATT, CC285, PNLF) use OEM ID `G8X`.
-- RELEASE only: `-v keepsyms=1 debug=0x100 msgbuf=1048576 -wex-recorder` and the `-itlawdl*` switches; Misc>Debug AppleDebug off, Target 3.
+- RELEASE omits `-wex-l3restore` and the following diagnostics from DEBUG: `-v keepsyms=1 debug=0x100 msgbuf=1048576 -wex-recorder` and the `-itlawdl*` switches; Misc>Debug AppleDebug off, Target 3.
 
 ## Testing
-- EFI-RELEASE was boot-tested from a USB stick on the G8 (macOS booted). EFI-DEBUG matches the author's daily config.
+- The v61.22 graphics binary booted on a G8. Neither repackaged v1.1 EFI has been boot-tested. Seven targeted CPU tests passed on the reconstructed source. Both configs passed OpenCore 1.0.8 validation.
 - MusicSoftKE `0b9773d5` in custom/MusicSoftKE/release is newer than the one in the EFIs (`6c9fe657`) and is untested.

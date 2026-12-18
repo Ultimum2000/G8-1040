@@ -1,8 +1,8 @@
 # OpenCore EFI for the HP EliteBook x360 1040 G8 (macOS Tahoe 26.7.2)
 
-> **Download:** the EFI folders are on the [Releases](https://github.com/Ultimum2000/G8-1040/releases) page: `G8-EFI-RELEASE-v1.0.zip`, `G8-EFI-DEBUG-v1.0.zip`, and `G8-custom-kexts-v1.0.zip` (release and debug builds of every custom kext). This repo holds the docs, tools and source.
+> **Download:** the EFI folders are on the [Releases](https://github.com/Ultimum2000/G8-1040/releases) page: `G8-EFI-RELEASE-v1.1.zip`, `G8-EFI-DEBUG-v1.1.zip`, and `G8-custom-kexts-v1.1.zip` (release and debug builds of every custom kext). This repo holds the docs, tools and source.
 >
-> Built from the author's daily-driver config (v61.14).
+> v1.1 combines the v1.0 public EFI with the v61.22 graphics build.
 
 OpenCore 1.0.8 EFI and the custom drivers made for this laptop: HP EliteBook x360 1040 G8,
 Intel i7-1185G7 (Tiger Lake, Iris Xe), 32 GB, 14" touch panel, Intel AX201 Wi-Fi/BT.
@@ -10,6 +10,14 @@ SMBIOS MacBookPro16,2. Tested only on **macOS 26.7.2 (25G332)**: the Wi-Fi drive
 
 **Iris Xe acceleration is experimental.** It relies on WhateverXe (b00t0x) plus our fork with fixes for this machine.
 Expect occasional GPU resets. See *Known issues*.
+
+## What changed in v1.1
+
+Both EFIs use the WhateverXe release binary tested on the G8 with config v61.22. The Metal compute workaround targets hangs seen while scrolling PDFs in Preview and during background media analysis. Those tests ran without resets on the follow-up runs. A separate WindowServer hang still occurred with clock scaling active.
+
+GPU clock scaling and media power gating are enabled. On AC, one HEVC playback test held 60 fps while reported GPU power fell from about 2.1 W to 0.8 W with scaling. Short compute jobs ran more slowly. These measurements do not establish a battery-life gain.
+
+The stock OpenCore picker, Wi-Fi and Bluetooth drivers are unchanged from v1.0. The experimental Bluetooth and video encoder builds are excluded. The new ZIPs have passed offline checks and still need a USB boot test.
 
 ## Two EFIs
 
@@ -22,10 +30,14 @@ Both use the same kexts and ACPI. Only the OpenCore binaries, `Misc > Debug` and
 
 ## Install
 
-1. Try it from a USB stick first: copy one `EFI` folder to a FAT32 USB and boot it with F9.
-2. **Set your own SMBIOS.** The config ships with a blank serial, MLB, UUID and ROM. Run
-   `bash tools/set-smbios.sh EFI/OC/config.plist <OpenCore-1.0.8>/Utilities/macserial/macserial`.
-3. Set the BIOS options below.
+1. Keep a bootable backup. Copy the `EFI` folder from one ZIP to the root of a FAT32 USB drive. Start with RELEASE.
+2. **Set your own SMBIOS before booting.** When upgrading, transfer only your own `SystemSerialNumber`, `MLB`, `SystemUUID` and `ROM` into the new config under `PlatformInfo > Generic`. Keep the new boot arguments. For a first install, use the script below with paths adjusted to your USB and OpenCore 1.0.8 macserial. It reads the current Mac's en0 address, so verify the ROM belongs to the target laptop.
+
+   ```sh
+   bash tools/set-smbios.sh /Volumes/USB/EFI/OC/config.plist /path/to/Utilities/macserial/macserial
+   ```
+
+3. Check the BIOS settings below. Boot the USB using F9 and verify graphics, networking and wake before replacing the internal EFI. If you have trouble, boot your backup or return to [v1.0](https://github.com/Ultimum2000/G8-1040/releases/tag/v1.0).
 4. Dual boot: don't pick another OS while Windows is hibernated (shut Windows down fully first). To add a Linux entry to the picker, add a `Misc > Entries` item with your own disk's device path.
    Windows is found automatically.
 5. Copy the EFI to the ESP **from Linux or Windows if you can**. macOS's FAT driver once produced duplicate 8.3 names on this ESP,
@@ -77,9 +89,9 @@ sudo pmset -a powernap 0 tcpkeepalive 0   # optional: fewer scheduled wake-ups
 `standby 1` matters: with `standby 0` macOS takes the broken S3 path and won't come back.
 Each wake is a full power-on (POST plus about 20-45 s), and macOS still wakes itself now and then for maintenance.
 
-**Unresolved real-time clock (RTC) issue.** On the test laptop, the clock stops or runs slowly while the laptop is powered off. This has also happened under Windows. The cause is still unknown. After a long hibernation, the clock can be behind until macOS syncs over the network. HP sometimes reports an RTC error at startup. The included `RTCMemoryFixup` setting (`rtcfx_exclude=80-AB`) has not resolved the drift. To resync the clock manually, run `sudo sntp -sS time.apple.com` with an internet connection.
+**Unresolved real-time clock (RTC) issue.** On the test laptop, the clock stops or runs slowly while the laptop is powered off. This has also happened under Windows. A warm restart also reset the RTC to 2020 once. The cause is still unknown. After a long hibernation, the clock can be behind until macOS syncs over the network. HP sometimes reports an RTC error at startup. The included `RTCMemoryFixup` setting (`rtcfx_exclude=80-AB`) has not resolved the drift. To resync the clock manually, run `sudo sntp -sS time.apple.com` with an internet connection.
 
-**Option B: standard sleep (display off, system stays on).** The screen turns off and the machine stays running (S0, nothing written to disk), so waking is instant and the RTC problem never comes up. It uses more battery than hibernate. Real system sleep must be turned off, including on lid close, because macOS's normal sleep goes through the broken S3 path:
+**Option B: standard sleep (display off, system stays on).** The screen turns off and the machine stays running (S0, nothing written to disk), which avoids powering off during a break. It uses more battery than hibernate. Real system sleep must be turned off, including on lid close, because macOS's normal sleep goes through the broken S3 path:
 
 ```
 sudo pmset -a hibernatemode 0 standby 0 sleep 0
@@ -111,7 +123,7 @@ Fn Lock switches the row between the HP actions and plain F1-F12.
 - **Internal mic:** install LatSOFAudio from `custom/LatSOFAudio-4ch/release` in the G8-custom-kexts zip into `/Library/Extensions` (it can't be injected by OpenCore on Tahoe):
   copy it there as root:wheel, `sudo kmutil load -p /Library/Extensions/LatSOFAudio.kext`, allow it in Privacy & Security, reboot.
   It shows up as a second "Internal Microphone". Needs `DisableIoMapper` (already set) and SIP `csr-active-config 0x803` (already set).
-- **Accessibility > Display > Reduce transparency: on.** It cut idle WindowServer load from ~25 % to under 1 % on this machine.
+- **Accessibility > Display > Reduce transparency: on.** Optional. Moving translucent windows used more GPU power in a later test, while idle readings were similar.
 - **Optional fullscreen flicker fix:** if fullscreen games or videos flicker, install `tools/keepcomposite` (`bash tools/keepcomposite/install.sh`). It keeps a tiny, nearly invisible dot on top so fullscreen apps stay composited. Remove it with `uninstall.sh` if you don't see flicker.
 - **Don't update macOS.** ForbiddenItlwm supports 26.7.1–26.7.3 only, and BlueToolFixup here carries bluetoothd byte patches for 26.7.2.
   Before any update, boot once without `-btleadv -btleadvnodupfilter`.
@@ -142,11 +154,14 @@ Fn Lock switches the row between the HP actions and plain F1-F12.
 
 ## Known issues
 
-- **GPU resets:** a few per hour under some workloads, usually self-recovering. Occasional reset loops end in a WindowServer watchdog. `-nopsr` lowers the rate.
-  There is no fix for these yet. See [WhateverXe issue #199](https://github.com/b00t0x/WhateverXe/issues/199) for the investigation; the source patches' commit messages
-  still give an older explanation for the kick (a held gate leaving the CSB unread) that our later data didn't support.
-  Please attach a diagnostic dump (below) to any report.
-- The real-time clock can drift while hibernated on this machine. `RTCMemoryFixup rtcfx_exclude=80-AB` is included because the HP POST RTC error showed up; it doesn't fix the drift.
+- **Graphics freezes.** WindowServer can still stall for several seconds. Many resets recover on their own. Repeated resets can trigger a watchdog restart. The compute workaround addresses only some workloads. See [WhateverXe #199](https://github.com/b00t0x/WhateverXe/issues/199) and [#331](https://github.com/b00t0x/WhateverXe/issues/331).
+- **Performance.** Short jobs may finish more slowly with clock scaling. To compare on a spare USB, change `wexgt=3` to `wexgt=2` to keep media power gating alone. Removing the argument disables both features.
+- **Display.** On subsequent test builds we saw brief tearing in the lower third of the panel and one black screen after the HP logo. A second restart restored the panel. We have not established the cause or reproduced these on the packaged v1.1 EFIs.
+- **Sleep and timekeeping.** S3 sleep is broken on the test BIOS. One overnight hibernate wake stalled before any OpenCore log appeared. The RTC can drift while powered off and has also reset to 2020 during a warm restart. The cause remains unknown. See [Sleep and hibernate](#sleep-and-hibernate).
+- **Bluetooth and Continuity.** Discovery can stop, and a Logitech M720 sometimes failed to reconnect after a power cycle. Toggling Bluetooth sometimes restored discovery. AirDrop and Universal Clipboard remain unreliable even when Handoff works. Some observations used newer wireless drivers than those included here.
+- **Other limits.** Automatic tablet rotation and fingerprint support are outside this EFI. The 54 Wh battery remains untested.
+
+For a report, include the EFI variant, OS build, power source and what was happening when the problem appeared. Review any [diagnostics](#reporting-a-problem) before posting.
 
 ## Boot-args
 
@@ -154,10 +169,13 @@ Fn Lock switches the row between the HP actions and plain F1-F12.
 |---|---|
 | `-disablegfxfirmware` | Host scheduling without GuC (required for WhateverXe on TGL) |
 | `-allow3d -igfxdvmt` | WhateverXe: allow Metal; DVMT fix |
-| `-wex-noccs` | Compute command streamer off; ended the idle mediaanalysisd GPU hangs |
-| `-wex-tgl-stampfix` | Stuck-stamp recovery (WhateverXe #109) |
-| `-wex-scanlinekick` | Fork-only, opt-in, **unproven**: when the driver waits on stuck GPU work while holding the GPU workloop, re-runs Apple's own scheduler before falling back to a GPU reset. On in the tested build, but its counters have stayed at 0, so it hasn't been tested by a real hang. Safe to remove. |
-| `-wex-scanlineunmask` | Fork-only, **off; don't use it**: an experiment that went with far more GPU resets here |
+| `-wex-noccs` | Disable the compute command streamer. Some compute hangs still occurred with this alone. |
+| `-wex-tgl-stampfix` | Experimental stuck-stamp recovery (WhateverXe #109) |
+| `-wex-scanlinekick` | Experimental scheduler retry. Its effectiveness remains unconfirmed. |
+| `-wex-tgl-no-posh` | Suppress POSH requests on supported Tiger Lake render restores |
+| `-wex-mtl-compute-fix` | Apply the compute workaround in memory for the matching Metal driver build |
+| `wexgt=3` | Dynamic GPU frequency and media power gating |
+| `-wex-l3restore` | DEBUG only. Uses the recorder’s startup snapshot to restore L3 settings around render resets. |
 | `-nopsr` | Panel self-refresh off; fewer GPU resets |
 | `-nodisplaysleepDC6 -noDC9 dc6config=0` | Display-wake watchdog fix (WhateverXe #63) |
 | `alcid=41` | Audio layout 41 |
@@ -172,7 +190,7 @@ Fn Lock switches the row between the HP actions and plain F1-F12.
 
 Boot `EFI-DEBUG`, reproduce, then run `bash tools/g8-diag-dump.sh` (no sudo). It writes `~/Desktop/g8-diag-<date>.zip`
 with boot-args, loaded kexts, driver state, the relevant kernel log, and the panic/GPU-reset reports of the last 7 days.
-It leaves out serials, UUIDs and MAC addresses. Also attach `EFI/opencore-*.txt` from the ESP if boot itself fails.
+The script attempts to redact identifiers. Inspect the ZIP and logs for personal information before sharing. Also attach `EFI/opencore-*.txt` from the ESP if boot itself fails.
 
 ## AI-assisted development
 
@@ -182,4 +200,4 @@ I built this setup with help from Anthropic’s Claude and OpenAI’s Codex. I u
 
 acidanthera (OpenCore, Lilu, AppleALC, VirtualSMC, HibernationFixup, RTCMemoryFixup, NVMeFix, AMFIPass),
 b00t0x (WhateverXe), ForbiddenItlwm authors, OpenIntelWireless (IntelBluetoothFirmware), VoodooI2C and VoodooPS2 teams,
-1Revenger1 (ECEnabler), USBToolBox, macintelk (LatSOFAudio), SaqibAlMalik (stampfix), and everyone on WhateverXe #199.
+1Revenger1 (ECEnabler), USBToolBox, macintelk (LatSOFAudio), SaqibAlMalik (stampfix), rodgod-rr, gupaixao and moliyu (Metal compute work), and everyone on WhateverXe #199.
