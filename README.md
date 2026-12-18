@@ -42,6 +42,7 @@ Both use the same kexts and ACPI. Only the OpenCore binaries, `Misc > Debug` and
    Windows is found automatically.
 5. Copy the EFI to the ESP **from Linux or Windows if you can**. macOS's FAT driver once produced duplicate 8.3 names on this ESP,
    and Linux's fsck then renamed the kext folders. If you copy from macOS, check afterwards with `fsck_msdos -n`.
+6. After signing in to macOS, [turn off Force Click](#after-installing-macos) and test the physical trackpad button. This applies to both RELEASE and DEBUG.
 
 ## BIOS settings (F10)
 
@@ -120,6 +121,7 @@ Fn Lock switches the row between the HP actions and plain F1-F12.
 
 ## After installing macOS
 
+- **Trackpad** — In **System Settings → Trackpad → Point & Click**, turn off **Force Click and haptic feedback** for each macOS account. On our 1040 G8 running Tahoe 26.7.2, some presses felt and sounded like clicks but macOS missed them. Turning this off improved registration in initial testing. Try several light physical clicks and a click-and-drag. You can leave **Tap to click** off. No reboot or EFI changes are needed.
 - **Internal mic:** install LatSOFAudio from `custom/LatSOFAudio-4ch/release` in the G8-custom-kexts zip into `/Library/Extensions` (it can't be injected by OpenCore on Tahoe):
   copy it there as root:wheel, `sudo kmutil load -p /Library/Extensions/LatSOFAudio.kext`, allow it in Privacy & Security, reboot.
   It shows up as a second "Internal Microphone". Needs `DisableIoMapper` (already set) and SIP `csr-active-config 0x803` (already set).
@@ -141,7 +143,7 @@ Fn Lock switches the row between the HP actions and plain F1-F12.
 - Speakers and headphones: AppleALC with ALC285 **layout 41** (`alcid=41`; being upstreamed to AppleALC; the bundled AppleALC already has it)
 - Internal mic (4-channel DMIC) via LatSOFAudio, installed separately in /Library/Extensions (see `custom/LatSOFAudio-4ch`)
 - Wi-Fi + Bluetooth: ForbiddenItlwm 0.7.0-alpha.2 + RF-kill switch fix (F11 airplane key), IntelBluetoothFirmware, BlueToolFixup, BTLEAdvFixup
-- Keyboard, trackpad (VoodooPS2 / VoodooI2C), touchscreen (Wacom over I2C, works as a pointer and follows rotation)
+- Keyboard, trackpad (VoodooPS2 / VoodooI2C, [Force Click off](#after-installing-macos)), touchscreen (Wacom over I2C, works as a pointer and follows rotation)
 - HP Fn-row hotkeys (SSDT-HOTKEY + hotkey-agent, see below), battery (see below), NVMe power (NVMeFix)
 - Laptop/tablet fold detection (`TabletSwitch`, reports `TabletMode` in ioreg; nothing acts on it yet)
 - Apple Music streaming (`MusicSoftKE`, Music.app only)
