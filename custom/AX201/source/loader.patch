@@ -1,0 +1,128 @@
+diff --git a/IntelBluetoothFirmware/BtIntel.cpp b/IntelBluetoothFirmware/BtIntel.cpp
+index 11729a7..99c6b2d 100644
+--- a/IntelBluetoothFirmware/BtIntel.cpp
++++ b/IntelBluetoothFirmware/BtIntel.cpp
+@@ -181,6 +181,11 @@ intelVersionInfo(IntelVersion *ver)
+           ver->fw_build_num, ver->fw_build_ww,
+           2000 + ver->fw_build_yy);
+     
++    if (ver->fw_variant == 0x23)
++        snprintf(runningVersion, sizeof(runningVersion), "%u.%u build %u week %u %u",
++                 ver->fw_revision >> 4, ver->fw_revision & 0x0f,
++                 ver->fw_build_num, ver->fw_build_ww, 2000 + ver->fw_build_yy);
++    
+     return true;
+ }
+ 
+diff --git a/IntelBluetoothFirmware/BtIntel.h b/IntelBluetoothFirmware/BtIntel.h
+index 5dc1365..e411b11 100644
+--- a/IntelBluetoothFirmware/BtIntel.h
++++ b/IntelBluetoothFirmware/BtIntel.h
+@@ -173,6 +173,9 @@ public:
+     
+     bool resetToBootloader();
+     
++    /* Version of the operational firmware, empty while unknown. */
++    char runningVersion[48];
++    
+     bool intelVersionInfo(IntelVersion *ver);
+     
+     bool intelBoot(uint32_t bootAddr);
+diff --git a/IntelBluetoothFirmware/BtIntelVSC.cpp b/IntelBluetoothFirmware/BtIntelVSC.cpp
+index a800de2..a847beb 100644
+--- a/IntelBluetoothFirmware/BtIntelVSC.cpp
++++ b/IntelBluetoothFirmware/BtIntelVSC.cpp
+@@ -180,6 +180,13 @@ bool BtIntel::
+ resetToBootloader()
+ {
+     XYLog("%s\n", __FUNCTION__);
++    /* Each reset makes the chip reconnect and setup run again, so a load that
++     * always fails must not go on forever. */
++    static int resets = 0;
++    if (++resets > 3) {
++        XYLog("Too many resets, giving up\n");
++        return false;
++    }
+     bool ret;
+     uint8_t buf[CMD_BUF_MAX_SIZE];
+     HciCommandHdr *cmd = (HciCommandHdr *)buf;
+diff --git a/IntelBluetoothFirmware/IntelBluetoothFirmware.cpp b/IntelBluetoothFirmware/IntelBluetoothFirmware.cpp
+index 675ec76..58c8c57 100644
+--- a/IntelBluetoothFirmware/IntelBluetoothFirmware.cpp
++++ b/IntelBluetoothFirmware/IntelBluetoothFirmware.cpp
+@@ -97,6 +97,8 @@ bool IntelBluetoothFirmware::start(IOService *provider)
+ 
+ void IntelBluetoothFirmware::publishReg(bool isSucceed, const char *fwName)
+ {
++    if (m_pBTIntel && m_pBTIntel->runningVersion[0])
++        setProperty("fw_version", m_pBTIntel->runningVersion);
+     m_pDevice->setProperty("FirmwareLoaded", isSucceed);
+     if (isSucceed)
+         setProperty("fw_name", OSString::withCString(fwName));
+diff --git a/IntelBluetoothFirmware/IntelBluetoothOpsGen2.cpp b/IntelBluetoothFirmware/IntelBluetoothOpsGen2.cpp
+index 5b38982..8d3993c 100644
+--- a/IntelBluetoothFirmware/IntelBluetoothOpsGen2.cpp
++++ b/IntelBluetoothFirmware/IntelBluetoothOpsGen2.cpp
+@@ -220,6 +220,7 @@ download:
+          * FW download.
+          */
+         resetToBootloader();
++        ret = false;
+         goto done;
+     }
+     
+@@ -289,7 +290,15 @@ downloadFirmwareData(IntelVersion *ver, OSData *fwData, uint32_t *bootParams)
+      * to bootloader when operational so the new firmware can be loaded.
+      */
+     if (ver->fw_variant == 0x23) {
+-        XYLog("Unsupported fw variant: %d\n", ver->fw_variant);
++        /* Once per boot: if the chip still runs the other version after a
++         * reset, keep it. */
++        static bool triedUpdate = false;
++        if (triedUpdate) {
++            XYLog("Keeping the running firmware\n");
++            return -EALREADY;
++        }
++        triedUpdate = true;
++        XYLog("Different firmware is running, reset to load ours\n");
+         return kIOReturnInvalid;
+     }
+     
+diff --git a/IntelBluetoothFirmware/IntelBluetoothOpsGen3.cpp b/IntelBluetoothFirmware/IntelBluetoothOpsGen3.cpp
+index b770b2f..edf6279 100644
+--- a/IntelBluetoothFirmware/IntelBluetoothOpsGen3.cpp
++++ b/IntelBluetoothFirmware/IntelBluetoothOpsGen3.cpp
+@@ -168,6 +168,15 @@ setup()
+     if (INTEL_HW_PLATFORM(verTLV.cnvi_bt) != 0x37) {
+         XYLog("Unsupported Intel hardware platform (0x%2x)\n",
+               INTEL_HW_PLATFORM(verTLV.cnvi_bt));
++        /* A Gen 2 chip that already runs its firmware can answer in the TLV
++         * format without the hardware fields. The plain command tells them
++         * apart, so an older version left by an earlier boot is replaced. */
++        if (readVersion(verPtr) && verPtr->hw_platform == 0x37 &&
++            verPtr->hw_variant >= 0x11 && verPtr->hw_variant <= 0x14 &&
++            verPtr->fw_variant == 0x23) {
++            intelVersionInfo(verPtr);
++            return bootloaderSetup(verPtr);
++        }
+         // TODO: We found that the Gen 2 bluetooth may return different size with IntelVersion when in OPERATIONAL mode, then the code will go here, considering we will not attach the really unsupported device to this driver, so we fake it as firmware loaded done here.
+         return true;
+     }
+@@ -302,6 +311,7 @@ downloadFirmware(IntelVersionTLV *ver, uint32_t *bootParams)
+          * FW download.
+          */
+         resetToBootloader();
++        ret = false;
+         goto done;
+     }
+     
+@@ -713,6 +723,9 @@ shutdown()
+ bool IntelBluetoothOpsGen3::
+ getFirmwareName(char *fwname, size_t len)
+ {
++    /* Gen 2 chips are set up by the parent class, which keeps its own copy. */
++    if (!this->loadedFirmwareName[0])
++        return IntelBluetoothOpsGen2::getFirmwareName(fwname, len);
+     strncpy(fwname, this->loadedFirmwareName, len - 1);
+     fwname[len - 1] = '\0';
+     return true;

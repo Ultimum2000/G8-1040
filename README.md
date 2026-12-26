@@ -1,8 +1,8 @@
 # OpenCore EFI for the HP EliteBook x360 1040 G8 (macOS Tahoe 26.7.2)
 
-> **Download:** the EFI folders are on the [Releases](https://github.com/Ultimum2000/G8-1040/releases) page: `G8-EFI-RELEASE-v1.1.zip`, `G8-EFI-DEBUG-v1.1.zip`, and `G8-custom-kexts-v1.1.zip` (release and debug builds of every custom kext). This repo holds the docs, tools and source.
->
-> v1.1 combines the v1.0 public EFI with the v61.22 graphics build.
+**[Download v1.2 for testing](https://github.com/Ultimum2000/G8-1040/releases/tag/v1.2)** · [Previous stable release v1.1](https://github.com/Ultimum2000/G8-1040/releases/tag/v1.1) · [Checksums](SHA256SUMS.txt)
+
+Choose `G8-EFI-RELEASE-v1.2.zip` for normal boot or `G8-EFI-DEBUG-v1.2.zip` for troubleshooting. Individual drivers are in `G8-custom-kexts-v1.2.zip`. The repository holds the setup tools and source.
 
 OpenCore 1.0.8 EFI and the custom drivers made for this laptop: HP EliteBook x360 1040 G8,
 Intel i7-1185G7 (Tiger Lake, Iris Xe), 32 GB, 14" touch panel, Intel AX201 Wi-Fi/BT.
@@ -11,13 +11,21 @@ SMBIOS MacBookPro16,2. Tested only on **macOS 26.7.2 (25G332)**: the Wi-Fi drive
 **Iris Xe acceleration is experimental.** It relies on WhateverXe (b00t0x) plus our fork with fixes for this machine.
 Expect occasional GPU resets. See *Known issues*.
 
-## What changed in v1.1
+## What changed in v1.2
+
+The Intel AX201 update includes newer Bluetooth firmware, fixes the loader’s version reporting and enables two controller events used during Bluetooth LE setup. Both EFIs include the matching pairing patch and boot arguments.
+
+A Logitech M720 reconnected on the first attempt after two power cycles in 1.5 and 1.3 seconds. A phone link also reached ready state. Both Bluetooth components changed together. **Longer testing is pending**, including idle, hibernate, discovery and Continuity. The development G8 used a different Wi-Fi build. The packaged EFIs still need a USB boot test.
+
+Keep both Bluetooth kexts and the new config together. After boot, run `bash tools/check-ax201.sh` from this repository. See [Bluetooth builds and testing](custom/AX201/README.md).
+
+## Graphics carried forward from v1.1
 
 Both EFIs use the WhateverXe release binary tested on the G8 with config v61.22. The Metal compute workaround targets hangs seen while scrolling PDFs in Preview and during background media analysis. Those tests ran without resets on the follow-up runs. A separate WindowServer hang still occurred with clock scaling active.
 
 GPU clock scaling and media power gating are enabled. On AC, one HEVC playback test held 60 fps while reported GPU power fell from about 2.1 W to 0.8 W with scaling. Short compute jobs ran more slowly. These measurements do not establish a battery-life gain.
 
-The stock OpenCore picker, Wi-Fi and Bluetooth drivers are unchanged from v1.0. The experimental Bluetooth and video encoder builds are excluded. The new ZIPs have passed offline checks and still need a USB boot test.
+The stock OpenCore picker and Wi-Fi driver remain unchanged from v1.1. The experimental video encoder and graphics recorder trials are outside this release.
 
 ## Two EFIs
 
@@ -37,7 +45,7 @@ Both use the same kexts and ACPI. Only the OpenCore binaries, `Misc > Debug` and
    bash tools/set-smbios.sh /Volumes/USB/EFI/OC/config.plist /path/to/Utilities/macserial/macserial
    ```
 
-3. Check the BIOS settings below. Boot the USB using F9 and verify graphics, networking and wake before replacing the internal EFI. If you have trouble, boot your backup or return to [v1.0](https://github.com/Ultimum2000/G8-1040/releases/tag/v1.0).
+3. Check the BIOS settings below. Boot the USB using F9 and verify graphics, networking and wake before replacing the internal EFI. If you have trouble, boot your backup or return to [v1.1](https://github.com/Ultimum2000/G8-1040/releases/tag/v1.1).
 4. Dual boot: don't pick another OS while Windows is hibernated (shut Windows down fully first). To add a Linux entry to the picker, add a `Misc > Entries` item with your own disk's device path.
    Windows is found automatically.
 5. Copy the EFI to the ESP **from Linux or Windows if you can**. macOS's FAT driver once produced duplicate 8.3 names on this ESP,
@@ -128,7 +136,7 @@ Fn Lock switches the row between the HP actions and plain F1-F12.
 - **Accessibility > Display > Reduce transparency: on.** Optional. Moving translucent windows used more GPU power in a later test, while idle readings were similar.
 - **Optional fullscreen flicker fix:** if fullscreen games or videos flicker, install `tools/keepcomposite` (`bash tools/keepcomposite/install.sh`). It keeps a tiny, nearly invisible dot on top so fullscreen apps stay composited. Remove it with `uninstall.sh` if you don't see flicker.
 - **Don't update macOS.** ForbiddenItlwm supports 26.7.1–26.7.3 only, and BlueToolFixup here carries bluetoothd byte patches for 26.7.2.
-  Before any update, boot once without `-btleadv -btleadvnodupfilter`.
+  Before any update, review the version-specific patches. Keep the three address resolution flags together and remove them if reverting to v1.1.
 - **Don't swap kexts that look outdated:** BlueToolFixup 2.7.2 here is a patched binary (stock 2.7.3 breaks Bluetooth),
   and `AX201ProductName` must stay off (it breaks Bluetooth). Keep the Kernel>Add order Lilu < BlueToolFixup < BTLEAdvFixup.
 - **USB map:** `UTBMap.kext` is mapped for this model (1040 G8).
@@ -142,7 +150,7 @@ Fn Lock switches the row between the HP actions and plain F1-F12.
 - Iris Xe with Metal (WhateverXe fork, see `custom/WhateverXe-fork`), internal panel and brightness, sleep via hibernate (S3 is broken on this BIOS)
 - Speakers and headphones: AppleALC with ALC285 **layout 41** (`alcid=41`; being upstreamed to AppleALC; the bundled AppleALC already has it)
 - Internal mic (4-channel DMIC) via LatSOFAudio, installed separately in /Library/Extensions (see `custom/LatSOFAudio-4ch`)
-- Wi-Fi + Bluetooth: ForbiddenItlwm 0.7.0-alpha.2 + RF-kill switch fix (F11 airplane key), IntelBluetoothFirmware, BlueToolFixup, BTLEAdvFixup
+- Wi-Fi + Bluetooth: ForbiddenItlwm 0.7.0-alpha.2 + RF-kill switch fix (F11 airplane key), [AX201 Bluetooth builds](custom/AX201/README.md) and BlueToolFixup
 - Keyboard, trackpad (VoodooPS2 / VoodooI2C, [Force Click off](#after-installing-macos)), touchscreen (Wacom over I2C, works as a pointer and follows rotation)
 - HP Fn-row hotkeys (SSDT-HOTKEY + hotkey-agent, see below), battery (see below), NVMe power (NVMeFix)
 - Laptop/tablet fold detection (`TabletSwitch`, reports `TabletMode` in ioreg; nothing acts on it yet)
@@ -151,16 +159,16 @@ Fn Lock switches the row between the HP actions and plain F1-F12.
 
 ## Not working / in progress
 
-- Auto-rotation and the rest of the Intel Sensor Hub (no macOS driver yet). Fingerprint (FS7606) is a separate project.
+- Auto-rotation and the rest of the Intel Sensor Hub in this bundle. Fingerprint (FS7606) is a separate project.
 - AirDrop is unreliable. S3 sleep doesn't work (the build uses hibernate).
 
 ## Known issues
 
 - **Graphics freezes.** WindowServer can still stall for several seconds. Many resets recover on their own. Repeated resets can trigger a watchdog restart. The compute workaround addresses only some workloads. See [WhateverXe #199](https://github.com/b00t0x/WhateverXe/issues/199) and [#331](https://github.com/b00t0x/WhateverXe/issues/331).
 - **Performance.** Short jobs may finish more slowly with clock scaling. To compare on a spare USB, change `wexgt=3` to `wexgt=2` to keep media power gating alone. Removing the argument disables both features.
-- **Display.** On subsequent test builds we saw brief tearing in the lower third of the panel and one black screen after the HP logo. A second restart restored the panel. We have not established the cause or reproduced these on the packaged v1.1 EFIs.
+- **Display.** On subsequent test builds we saw brief tearing in the lower third of the panel and one black screen after the HP logo. A second restart restored the panel. We have not established the cause or reproduced these on the public EFIs.
 - **Sleep and timekeeping.** S3 sleep is broken on the test BIOS. One overnight hibernate wake stalled before any OpenCore log appeared. The RTC can drift while powered off and has also reset to 2020 during a warm restart. The cause remains unknown. See [Sleep and hibernate](#sleep-and-hibernate).
-- **Bluetooth and Continuity.** Discovery can stop, and a Logitech M720 sometimes failed to reconnect after a power cycle. Toggling Bluetooth sometimes restored discovery. AirDrop and Universal Clipboard remain unreliable even when Handoff works. Some observations used newer wireless drivers than those included here.
+- **Bluetooth and Continuity.** Earlier builds sometimes lost discovery or failed to reconnect the M720. The first v1.2 reconnect tests passed. Discovery after extended use, AirDrop and Universal Clipboard still need testing.
 - **Other limits.** Automatic tablet rotation and fingerprint support are outside this EFI. The 54 Wh battery remains untested.
 
 For a report, include the EFI variant, OS build, power source and what was happening when the problem appeared. Review any [diagnostics](#reporting-a-problem) before posting.
@@ -184,6 +192,7 @@ For a report, include the EFI variant, OS build, power source and what was happe
 | `-hbfxbeta` | HibernationFixup on Tahoe |
 | `-ecebeta` | ECEnabler on Tahoe |
 | `-btleadv -btlfxallowanyaddr -btleadvnodupfilter` | BTLEAdvFixup / BlueToolFixup |
+| `-btleadvlocalkeys -btleadvirklist -btleadvswirk` | Software address resolution in the included BTLEAdvFixup build. Use all three together. |
 | `rtcfx_exclude=80-AB` | RTCMemoryFixup range for the HP RTC error |
 | `itlawdlintcoal=4 itlawdltxqueue=4096` | ForbiddenItlwm AWDL tuning |
 | DEBUG only: `-v keepsyms=1 debug=0x100 msgbuf=1048576 -wex-recorder` and the `-itlawdl*` switches (driver defaults, listed explicitly in the tested config) | Logging |
@@ -201,5 +210,5 @@ I built this setup with help from Anthropic’s Claude and OpenAI’s Codex. I u
 ## Credits
 
 acidanthera (OpenCore, Lilu, AppleALC, VirtualSMC, HibernationFixup, RTCMemoryFixup, NVMeFix, AMFIPass),
-b00t0x (WhateverXe), ForbiddenItlwm authors, OpenIntelWireless (IntelBluetoothFirmware), VoodooI2C and VoodooPS2 teams,
+b00t0x (WhateverXe), ForbiddenItlwm authors, mor3a (software address resolution), OpenIntelWireless (IntelBluetoothFirmware), VoodooI2C and VoodooPS2 teams,
 1Revenger1 (ECEnabler), USBToolBox, macintelk (LatSOFAudio), SaqibAlMalik (stampfix), rodgod-rr, gupaixao and moliyu (Metal compute work), and everyone on WhateverXe #199.

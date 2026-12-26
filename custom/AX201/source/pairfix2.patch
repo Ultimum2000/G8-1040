@@ -1,0 +1,643 @@
+diff --git a/BTLEAdvFixup/BTLEAdvHci.hpp b/BTLEAdvFixup/BTLEAdvHci.hpp
+index af411e4..9e6da4c 100644
+--- a/BTLEAdvFixup/BTLEAdvHci.hpp
++++ b/BTLEAdvFixup/BTLEAdvHci.hpp
+@@ -141,10 +141,15 @@ inline Action onCommand(State &s, const uint8_t *hci, size_t length, bool extend
+         // Bit 9 (0x02): LE Enhanced Connection Complete, needed with -btleadvirklist so bluetoothd's
+         // enhanced handler converts resolved Peer_Address_Type 0x02/0x03 into Public/Random identity
+         // addresses instead of rejecting the resolved connection as an untracked Random address.
+-        const uint8_t want = uint8_t((extendedScanning ? 0x10 : 0) | (irkList ? 0x02 : 0));
+-        if (want && length >= 11 && (hci[4] & want) != want) {
++        // Bit 6 (0x40 in the first byte): LE Data Length Change, bit 11 (0x08): LE PHY Update Complete.
++        // bluetoothd waits for both on every new link, but for chipset 0 it sends the mask 0x1f, which turns
++        // them off (26.7.2: chosen at 0x100171183), so the controller may not send them. Linux turns both on.
++        const uint8_t wantLow = 0x40;
++        const uint8_t want = uint8_t(0x08 | (extendedScanning ? 0x10 : 0) | (irkList ? 0x02 : 0));
++        if (length >= 11 && ((hci[3] & wantLow) != wantLow || (hci[4] & want) != want)) {
+             a.sendEventMask = true;
+             for (unsigned i = 0; i < 11; ++i) a.output[i] = hci[i];
++            a.output[3] |= wantLow;
+             a.output[4] |= want;
+             a.outputLength = 11;
+         }
+@@ -189,33 +194,41 @@ inline void notePrivacy(PrivacyStats &p, const uint8_t *hci, size_t length) {
+         if (!p.resolutionEnabled && p.resolvingAdds) ++p.connectsWithoutResolution;
+     }
+ }
+-// Intel Bluetooth controllers never send an LE Data Length Change event on Tahoe, so bluetoothd
++// bluetoothd turns the LE Data Length Change and PHY Update events off for this chipset (see kOpLeEventMask; until
++// that was found, Intel controllers were thought never to send them), so without this fix it
+ // stays at LE_READY_WAIT_FOR_LENGTH after the link encrypts and a new BLE HID device (a mouse, a
+ // keyboard) never binds: "No database exists". Already bonded devices skip GATT discovery, which
+-// is why they still work. IntelBTPatcher's fix is to send LE Read Remote Features twice more and
+-// rewrite the two duplicate completions into the events bluetoothd is waiting for. Lilu panics if
++// is why they still work. The fix, from IntelBTPatcher, is to send LE Read Remote Features twice more and
++// rewrite the two extra completions into the events bluetoothd is waiting for. Lilu panics if
+ // two plugins hook the same function, so with this kext active that job is here instead.
+ // OpenIntelWireless/IntelBluetoothFirmware#514.
+ enum : uint16_t { kOpLeReadRemoteFeatures = 0x2016 };
+ enum : uint8_t { kEvtLeMeta = 0x3e, kLeMetaReadRemoteFeaturesComplete = 0x04 };
++// The copies go out one at a time, each after the completion before it. Sent together with the first read, as
++// IntelBTPatcher does, they only work when the controller already has its answer: while the first read still
++// waits for the other device, an AX201 accepts all three and answers them with ONE completion. Nothing is left
++// to rewrite then, and bluetoothd stays at LE_READY_WAIT_FOR_PHY until it gives up (a Backbone game controller,
++// 2 of 2 tries). Once the features are known, the controller answers a copy at once.
+ // The link is up and encrypted when this runs, so the two events describe that link: the handle
+ // comes from the completion being replaced. Values are IntelBTPatcher's: 27 octets, 328 us.
+ enum : size_t { kPhyUpdateEventLength = 8, kDataLengthEventLength = 13 };
+ //
+-// The duplicates are tracked per connection handle (audit BT03): with one shared stage, a second link
++// The rounds are tracked per connection handle (audit BT03): with one shared stage, a second link
+ // reading remote features while the first link's duplicates were pending reset the stage, and the fake
+ // events could carry the wrong handle. An entry that gets no events (a controller may answer a duplicate
+ // with a Command Status error only) expires after kDataLengthExpiryNs, so nothing waits forever.
+ enum : unsigned { kDataLengthLinks = 8 };
+-// At most this many interrupt reads are wrapped per round, whatever else happens (PR #61): a round that
+-// never matches can't keep every read of the controller's event pipe wrapped until it expires.
+-enum : uint32_t { kMaxWrappedReads = 24 };
++// At most this many interrupt reads are wrapped per step, whatever else happens (PR #61): a step that
++// never matches can't keep every read of the controller's event pipe wrapped until it expires. Every event
++// counts, advertising reports too, so it has to outlast the reports of a busy room until the answer comes.
++enum : uint32_t { kMaxWrappedReads = 256 };
+ enum : uint64_t { kDataLengthExpiryNs = 2000000000ULL };
+ struct DataLengthLink {
+     uint16_t handle;       // 12-bit connection handle
+     uint8_t stage;         // 0: the real completion, 1: fake PHY update, 2: fake data length
+-    uint8_t outstanding;   // duplicates whose completion hasn't been rewritten yet; 0 = free slot
+-    uint64_t armedNs;      // when the duplicates were sent
++    uint8_t outstanding;   // fake events bluetoothd still needs; 0 = free slot
++    bool copyDue;          // the completion before it arrived, so the next copy can go out
++    uint64_t armedNs;      // when the last command of this link was sent
+ };
+ struct DataLengthState {
+     DataLengthLink links[kDataLengthLinks];
+@@ -259,22 +272,22 @@ inline bool dataLengthPending(const DataLengthState &s) {
+             return true;
+     return false;
+ }
+-// How many copies of this command to send after it. Only LE Read Remote Features with its handle, and
+-// a controller start forgets every command still in flight. With every slot busy, no copies are sent:
++// Starts a round for bluetoothd's own LE Read Remote Features, which goes out unchanged. Returns whether a round
++// was started. A controller start forgets every command still in flight. With every slot busy there is no round:
+ // that link then behaves as it would without this fix.
+-inline unsigned extraRemoteReads(DataLengthState &s, const uint8_t *hci, size_t length, uint64_t nowNs) {
++inline bool startRemoteReads(DataLengthState &s, const uint8_t *hci, size_t length, uint64_t nowNs) {
+     if (!hci || length < 3)
+-        return 0;
++        return false;
+     const uint16_t op = uint16_t(hci[0] | hci[1] << 8);
+     if (op == kOpReset) {
+         const uint32_t expired = s.expired, aborts = s.aborts;
+         s = DataLengthState{};
+         s.expired = expired;
+         s.aborts = aborts;
+-        return 0;
++        return false;
+     }
+     if (op != kOpLeReadRemoteFeatures || length < 5 || hci[2] < 2)
+-        return 0;
++        return false;
+     expireLinks(s, nowNs);
+     const uint16_t handle = dataLengthHandle(hci[3], hci[4]);
+     DataLengthLink *l = findLink(s, handle);
+@@ -285,15 +298,42 @@ inline unsigned extraRemoteReads(DataLengthState &s, const uint8_t *hci, size_t
+                 break;
+             }
+         if (!l)
+-            return 0;
++            return false;
+     }
+-    // A repeated read on the same link starts over: its earlier duplicates are folded into this one.
++    // A repeated read on the same link starts over.
+     l->handle = handle;
+     l->stage = 0;
+     l->outstanding = 2;
++    l->copyDue = false;
+     l->armedNs = nowNs;
+     s.wrapped = 0;   // a new round starts with a full budget of wrapped reads
+-    return 2;
++    return true;
++}
++enum : size_t { kRemoteReadLength = 5 };
++inline bool remoteReadDue(const DataLengthState &s) {
++    for (auto &l : s.links)
++        if (l.outstanding && l.copyDue)
++            return true;
++    return false;
++}
++// The next copy that may go out now, if any: its command is written to `hci`. The link's time and the budget of
++// wrapped reads start over with it. Called before sending, since the answer can come before the send returns.
++inline bool takeRemoteRead(DataLengthState &s, uint8_t (&hci)[kRemoteReadLength], uint64_t nowNs) {
++    expireLinks(s, nowNs);
++    for (auto &l : s.links) {
++        if (!l.outstanding || !l.copyDue)
++            continue;
++        l.copyDue = false;
++        l.armedNs = nowNs;
++        s.wrapped = 0;
++        hci[0] = uint8_t(kOpLeReadRemoteFeatures);
++        hci[1] = uint8_t(kOpLeReadRemoteFeatures >> 8);
++        hci[2] = 2;
++        hci[3] = uint8_t(l.handle);
++        hci[4] = uint8_t(l.handle >> 8);
++        return true;
++    }
++    return false;
+ }
+ // Whether to wrap an interrupt read: something is waiting, the buffer can hold the longest rewritten
+ // event (PR #61), and the round's budget isn't spent. A spent budget drops the round.
+@@ -307,19 +347,32 @@ inline bool wrapRead(DataLengthState &s, uint64_t nowNs, size_t bufferLength) {
+     ++s.wrapped;
+     return true;
+ }
+-// A copy that couldn't be sent never produces an event, so it's not waited for.
++// A command that couldn't be sent never produces an event, so its link isn't waited for any more.
+ inline void forgetRemoteRead(DataLengthState &s, const uint8_t *hci, size_t length) {
+-    if (!hci || length < 5)
++    if (!hci || length < kRemoteReadLength)
+         return;
+-    DataLengthLink *l = findLink(s, dataLengthHandle(hci[3], hci[4]));
+-    if (l && !--l->outstanding)
++    if (DataLengthLink *l = findLink(s, dataLengthHandle(hci[3], hci[4])))
+         *l = DataLengthLink{};
+ }
++enum : uint8_t { kEvtDisconnected = 0x05 };
++// The controller's own events, by subevent: 1 PHY Update Complete, 2 Data Length Change, 0 anything else. Only
++// counted, before anything is rewritten: they show whether the made ones are still needed.
++inline unsigned ownLinkEvent(const uint8_t *event, size_t length) {
++    if (!event || length < 4 || event[0] != kEvtLeMeta)
++        return 0;
++    return event[2] == 0x0c ? 1 : event[2] == 0x07 ? 2 : 0;
++}
+ // Rewrites one incoming event in place and returns its new size. Everything except a duplicate
+ // LE Read Remote Features Complete for a link that is waiting passes through untouched; the first of
+ // that link's two duplicates becomes PHY Update Complete, the second LE Data Length Change, as in
+ // IntelBTPatcher.
+ inline size_t rewriteEvent(DataLengthState &s, uint8_t *event, size_t length) {
++    if (event && length >= 6 && event[0] == kEvtDisconnected && event[2] == 0) {
++        // The link is gone: nothing more is sent for a handle the controller may give to the next one.
++        if (DataLengthLink *gone = findLink(s, dataLengthHandle(event[3], event[4])))
++            *gone = DataLengthLink{};
++        return length;
++    }
+     if (!event || length < 6 || event[0] != kEvtLeMeta || event[2] != kLeMetaReadRemoteFeaturesComplete)
+         return length;
+     const uint8_t handleLow = event[4], handleHigh = event[5];
+@@ -327,7 +380,19 @@ inline size_t rewriteEvent(DataLengthState &s, uint8_t *event, size_t length) {
+     if (!l)
+         return length;
+     if (l->stage == 0) {  // the real completion goes to bluetoothd as it is
+-        l->stage = 1;
++        if (event[3] == 0) {
++            l->stage = 1;
++            l->copyDue = true;
++        } else {
++            *l = DataLengthLink{};   // the read failed: bluetoothd deals with that itself
++        }
++        return length;
++    }
++    // Answers a copy that hasn't gone out yet? Then it isn't ours. A failed copy ends the round.
++    if (l->copyDue)
++        return length;
++    if (event[3] != 0) {
++        *l = DataLengthLink{};
+         return length;
+     }
+     // Status 0, both directions 2M.
+@@ -336,8 +401,8 @@ inline size_t rewriteEvent(DataLengthState &s, uint8_t *event, size_t length) {
+         for (unsigned i = 0; i < kPhyUpdateEventLength; ++i)
+             event[i] = fake[i];
+         l->stage = 2;
+-        if (!--l->outstanding)
+-            *l = DataLengthLink{};
++        l->outstanding = 1;
++        l->copyDue = true;
+         return kPhyUpdateEventLength;
+     }
+     // A Data Length Change has no status byte, so the handle moves to parameter 0.
+diff --git a/BTLEAdvFixup/kern_start.cpp b/BTLEAdvFixup/kern_start.cpp
+index aff8455..604f4bd 100644
+--- a/BTLEAdvFixup/kern_start.cpp
++++ b/BTLEAdvFixup/kern_start.cpp
+@@ -89,6 +89,8 @@ static bool scoScanPaused {};
+ static uint16_t activeScoHandle {};
+ static uint32_t scoScanPauses {}, scoScanResumes {};
+ static thread_call_t aclResumeCall {};
++// Sends the next LE Read Remote Features copy, outside the USB completion that found it due.
++static thread_call_t remoteReadCall {};
+ static void *aclResumeThat {};
+ static IOService *aclResumeProvider {};
+ static StandardUSB::DeviceRequest aclResumeRequest {};
+@@ -439,6 +441,85 @@ static IOReturn setResolutionClean(void *that, IOService *provider, const Standa
+     return res;
+ }
+ 
++// How to reach the controller for the copies: bluetoothd's own request, kept while a round is running (under
++// hciLock). Both objects are retained, so a copy can't be sent through one that's already freed.
++struct RemoteReadPath {
++    IOUSBHostDevice *device;
++    IOService *provider;
++    StandardUSB::DeviceRequest request;
++    uint32_t timeout;
++};
++static RemoteReadPath remoteReadPath {};
++static uint32_t lengthCopies {};
++static uint32_t ownPhyEvents {}, ownLengthEvents {};
++
++static void releasePath(const RemoteReadPath &path) {
++    if (path.provider)
++        path.provider->release();
++    if (path.device)
++        path.device->release();
++}
++
++// The round and its path are changed together under hciLock, so the thread below can't drop the path of a round
++// that is just starting.
++static bool startRemoteRound(const RemoteReadPath &next, const uint8_t *hci, size_t hciLength) {
++    next.device->retain();
++    if (next.provider)
++        next.provider->retain();
++    const uint64_t now = nowNanoseconds();
++    IOLockLock(hciLock);
++    IOSimpleLockLock(lengthLock);
++    const bool started = BTLEAdv::startRemoteReads(lengthState, hci, hciLength, now);
++    IOSimpleLockUnlock(lengthLock);
++    const RemoteReadPath unused = started ? remoteReadPath : next;
++    if (started)
++        remoteReadPath = next;
++    IOLockUnlock(hciLock);
++    releasePath(unused);
++    return started;
++}
++
++static void runRemoteReads(thread_call_param_t, thread_call_param_t) {
++    RemoteReadPath path {}, finished {};
++    IOLockLock(hciLock);
++    IOSimpleLockLock(lengthLock);
++    const bool pending = BTLEAdv::dataLengthPending(lengthState);
++    IOSimpleLockUnlock(lengthLock);
++    // Only for the controller the round belongs to: a re-enumerated one starts from nothing.
++    if (!pending || !remoteReadPath.device || hciOwner != remoteReadPath.device) {
++        finished = remoteReadPath;
++        remoteReadPath = RemoteReadPath{};
++    } else {
++        path = remoteReadPath;
++        path.device->retain();
++        if (path.provider)
++            path.provider->retain();
++    }
++    IOLockUnlock(hciLock);
++    releasePath(finished);
++    if (!path.device)
++        return;
++    // At most both copies of every link; each one is due only after an answer, so this ends by itself.
++    for (unsigned i = 0; i < 2 * BTLEAdv::kDataLengthLinks; ++i) {
++        uint8_t copy[BTLEAdv::kRemoteReadLength];
++        const uint64_t now = nowNanoseconds();
++        IOSimpleLockLock(lengthLock);
++        const bool due = BTLEAdv::takeRemoteRead(lengthState, copy, now);
++        IOSimpleLockUnlock(lengthLock);
++        if (!due)
++            break;
++        if (sendExtra(path.device, path.provider, path.request, copy, sizeof(copy), path.timeout) == kIOReturnSuccess) {
++            noteHook("BTLEAdvLengthCopies", bumpCounter(lengthCopies));
++        } else {
++            IOSimpleLockLock(lengthLock);
++            BTLEAdv::forgetRemoteRead(lengthState, copy, sizeof(copy));
++            IOSimpleLockUnlock(lengthLock);
++            noteHook("BTLEAdvLengthFailures", bumpCounter(lengthFailures));
++        }
++    }
++    releasePath(path);
++}
++
+ static void runAclResume(thread_call_param_t, thread_call_param_t) {
+     if (!__atomic_exchange_n(&irkPausedForAcl, false, __ATOMIC_RELAXED))
+         return;
+@@ -1140,7 +1221,7 @@ static IOReturn patched_device_request(void *that, IOService *provider, Standard
+                                       hciLength);
+     }
+     bool legacyScanAddress = false;
+-    unsigned remoteReads = 0;
++    bool remoteRound = false;
+     BTLEAdv::Action action {};
+     if (hciLength) {
+         IOLockLock(hciLock);
+@@ -1171,27 +1252,21 @@ static IOReturn patched_device_request(void *that, IOService *provider, Standard
+         if (advLogOn)
+             advLog.onCommand(hci, hciLength, nowNanoseconds() / 1000000ULL);
+         IOLockUnlock(hciLock);
+-        if (lengthLock) {
+-            const uint64_t now = nowNanoseconds();
+-            IOSimpleLockLock(lengthLock);
+-            remoteReads = BTLEAdv::extraRemoteReads(lengthState, hci, hciLength, now);
+-            IOSimpleLockUnlock(lengthLock);
++        if (lengthLock && remoteReadCall) {
++            const uint16_t op = uint16_t(hci[0] | hci[1] << 8);
++            if (op == BTLEAdv::kOpLeReadRemoteFeatures) {
++                remoteRound = startRemoteRound({static_cast<IOUSBHostDevice *>(that), provider, request, timeout},
++                                               hci, hciLength);
++            } else if (op == BTLEAdv::kOpHciReset) {
++                IOSimpleLockLock(lengthLock);
++                (void)BTLEAdv::startRemoteReads(lengthState, hci, hciLength, nowNanoseconds());   // forgets them all
++                IOSimpleLockUnlock(lengthLock);
++            }
+         }
+     }
+-    if (completion && (remoteReads || legacyScanAddress || action.sendSetAddress || action.sendEventMask ||
++    if (completion && (legacyScanAddress || action.sendSetAddress || action.sendEventMask ||
+                        action.beforeCount))
+         noteHook("BTLEAdvAsyncSeen", bumpCounter(asyncSeen));
+-    for (unsigned i = 0; i < remoteReads; ++i) {
+-        // Sent before the real command, as IntelBTPatcher does: the three completions carry the
+-        // same features, so the first one reaches bluetoothd unchanged and the other two are
+-        // rewritten into the events it's missing.
+-        if (sendExtra(that, provider, request, hci, hciLength, timeout) != kIOReturnSuccess) {
+-            IOSimpleLockLock(lengthLock);
+-            BTLEAdv::forgetRemoteRead(lengthState, hci, hciLength);
+-            IOSimpleLockUnlock(lengthLock);
+-            noteHook("BTLEAdvLengthFailures", bumpCounter(lengthFailures));
+-        }
+-    }
+     if (legacyScanAddress) {
+         // IntelBTPatcher's workaround, sent before the scan command like the original.
+         uint8_t fixed[9] = {0x05, 0x20, 0x06};
+@@ -1219,6 +1294,12 @@ static IOReturn patched_device_request(void *that, IOService *provider, Standard
+         noteHook("BTLEAdvFirstRequest", request.bRequest);
+     }
+     const IOReturn result = FunctionCast(patched_device_request, orig_device_request)(that, provider, request, data, descriptor, length, completion, timeout);
++    if (remoteRound && result != kIOReturnSuccess) {
++        // bluetoothd's own read didn't go out, so no completion will start the copies.
++        IOSimpleLockLock(lengthLock);
++        BTLEAdv::forgetRemoteRead(lengthState, hci, hciLength);
++        IOSimpleLockUnlock(lengthLock);
++    }
+     if (advLogOn && hciLength >= 3) {
+         const uint16_t op = uint16_t(hci[0] | hci[1] << 8);
+         if (op == BTLEAdv::kOpLeSetExtAdvParams || op == BTLEAdv::kOpLeSetExtAdvEnable)
+@@ -1450,9 +1531,21 @@ static void rewriteCompletion(void *owner, void *parameter, IOReturn status, uin
+                 event[8] = 60;
+                 scoBufRewrote = true;
+             }
+-            if (!irkRewrote && delayed->lengthWrapped)
++            // Any read this hook looks at can carry the answer, also one submitted before the round started.
++            const unsigned own = BTLEAdv::ownLinkEvent(event, size);
++            const bool waited = BTLEAdv::dataLengthPending(lengthState);
++            if (!irkRewrote)
+                 rewritten = BTLEAdv::rewriteEvent(lengthState, event, size);
++            // Also once a round is over, to let go of the path it used.
++            const bool copyDue = waited &&
++                (BTLEAdv::remoteReadDue(lengthState) || !BTLEAdv::dataLengthPending(lengthState));
+             IOSimpleLockUnlock(lengthLock);
++            if (copyDue && remoteReadCall)
++                thread_call_enter(remoteReadCall);
++            if (own == 1)
++                noteHook("BTLEAdvOwnPhyEvents", bumpCounter(ownPhyEvents));
++            else if (own == 2)
++                noteHook("BTLEAdvOwnLengthEvents", bumpCounter(ownLengthEvents));
+             if (triggerAclResume && aclResumeCall)
+                 thread_call_enter(aclResumeCall);
+             if (newlyResolved)
+@@ -1888,8 +1981,9 @@ PluginConfiguration ADDPR(config) {
+             });
+         hciLock = IOLockAlloc();
+         lengthLock = IOSimpleLockAlloc();
+-        if (!lengthLock)
+-            SYSLOG("btleadv", "no lock for the data length fix, it stays off");
++        remoteReadCall = thread_call_allocate(runRemoteReads, nullptr);
++        if (!lengthLock || !remoteReadCall)
++            SYSLOG("btleadv", "no memory for the data length fix, it stays off");
+         lilu.onKextLoadForce(&usbHostInfo, 1, [](void *, KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+             if (index != usbHostInfo.loadIndex || !hciLock)
+                 return;
+diff --git a/tests/btleadv_hci.cpp b/tests/btleadv_hci.cpp
+index bd455e9..6a1f57a 100644
+--- a/tests/btleadv_hci.cpp
++++ b/tests/btleadv_hci.cpp
+@@ -37,13 +37,20 @@ int main(){
+     // Event mask gets bit 12 once when extended scanning is in use, and bit 9
+     // (LE Enhanced Connection Complete, subevent 0x0A) when -btleadvirklist is active.
+     uint8_t em[11]={1,0x20,8,0x1f,0,0,0,0,0,0,0};
+-    a=onCommand(s,em,11,true);assert(a.sendEventMask&&a.outputLength==11&&a.output[4]==0x10&&a.output[3]==0x1f);
+-    a=onCommand(s,em,11,false);assert(!a.sendEventMask);
+-    a=onCommand(s,em,11,true,true);assert(a.sendEventMask&&a.outputLength==11&&a.output[4]==0x12&&a.output[3]==0x1f);
+-    a=onCommand(s,em,11,false,true);assert(a.sendEventMask&&a.outputLength==11&&a.output[4]==0x02&&a.output[3]==0x1f);
+-    em[4]=0x10;a=onCommand(s,em,11,true);assert(!a.sendEventMask);
+-    a=onCommand(s,em,11,true,true);assert(a.sendEventMask&&a.output[4]==0x12);
+-    em[4]=0x12;a=onCommand(s,em,11,true,true);assert(!a.sendEventMask);
++// bluetoothd's mask for chipset 0 (0x1f) always gets PHY Update (0x08) and Data Length Change (0x40).
++    auto mask=[&](bool ext,bool irk,uint8_t low,uint8_t high){auto m=onCommand(s,em,11,ext,irk);
++        assert(m.sendEventMask&&m.outputLength==11&&m.output[3]==low&&m.output[4]==high);
++        for (int k:{0,1,2,5,6,7,8,9,10}) assert(m.output[k]==em[k]);};
++    mask(true,false,0x5f,0x18);mask(false,false,0x5f,0x08);mask(true,true,0x5f,0x1a);mask(false,true,0x5f,0x0a);
++    em[4]=0x18;mask(true,false,0x5f,0x18);                              // only the first byte short
++    em[3]=0x5f;em[4]=0x10;mask(true,false,0x5f,0x18);                   // only the second
++    em[4]=0x18;assert(!onCommand(s,em,11,true).sendEventMask);mask(true,true,0x5f,0x1a);
++    em[4]=0x1a;assert(!onCommand(s,em,11,true,true).sendEventMask);
++    const uint8_t full[11]={1,0x20,8,0x7f,0xfa,0x86,0x3f,0xff,0xf3,0x0b,0};  // Apple's own mask: left alone
++    assert(!onCommand(s,full,11,true,true).sendEventMask&&!onCommand(s,em,10,true,true).sendEventMask);
++    const uint8_t ownPhy[4]={0x3e,6,0x0c,0},ownLen[4]={0x3e,11,0x07,1},ownNot[4]={0x3e,12,0x04,0},ownAcl[4]={0x05,4,0x0c,0};
++    assert(ownLinkEvent(ownPhy,4)==1&&ownLinkEvent(ownLen,4)==2&&!ownLinkEvent(ownNot,4)&&!ownLinkEvent(ownAcl,4));
++    assert(!ownLinkEvent(ownPhy,3)&&!ownLinkEvent(nullptr,4));
+     // The legacy scan workaround runs once per reset, and doesn't touch the advertising address.
+     State l{};uint8_t sp[10]={0x0b,0x20,7};
+     assert(wantsLegacyScanAddress(l,sp,10));assert(!wantsLegacyScanAddress(l,sp,10));assert(!l.haveAddress);
+@@ -131,112 +138,103 @@ int main(){
+         assert((u.checkAtEnable&(1U<<14))&&(u.checkAtEnable&(1U<<15)));
+         o=enable(u,{14,15});assert(o.beforeCount==2);
+     }
+-    // LE Data Length Change (OpenIntelWireless#514): two extra copies of LE Read Remote
+-    // Features, and the two duplicate completions become PHY Update, then Data Length Change.
+-    // Tracked per connection handle, each entry expiring after 2 s (audit BT03).
++    // LE Data Length Change (OpenIntelWireless#514): bluetoothd's LE Read Remote Features goes out alone. Its
++    // completion passes and makes a copy due; that copy's completion becomes PHY Update and makes the second
++    // due, whose completion becomes Data Length Change. Tracked per connection handle, each step expiring after 2 s.
+     {
+         const uint64_t t0 = 1000000000ULL;
+-        DataLengthState d{};uint8_t readFeatures[5]={0x16,0x20,0x02,0x53,0x00};
+-        assert(extraRemoteReads(d,readFeatures,5,t0)==2&&dataLengthPending(d));
+-        assert(findLink(d,0x53)&&findLink(d,0x53)->outstanding==2&&findLink(d,0x53)->stage==0);
+-        // Only that command, and only whole ones with the handle.
+-        assert(extraRemoteReads(d,em,11,t0)==0&&findLink(d,0x53)->outstanding==2);
+-        assert(extraRemoteReads(d,readFeatures,4,t0)==0&&findLink(d,0x53)->outstanding==2);
+-        assert(extraRemoteReads(d,readFeatures,2,t0)==0);
+-        assert(extraRemoteReads(d,nullptr,0,t0)==0);
+-        // A copy that couldn't be sent produces no event, so it isn't waited for.
+-        forgetRemoteRead(d,readFeatures,5);assert(findLink(d,0x53)->outstanding==1);
+-        // A controller start forgets every command still in flight.
+-        uint8_t rst[3]={0x03,0x0c,0x00};
+-        assert(extraRemoteReads(d,rst,3,t0)==0&&!dataLengthPending(d));
+-        forgetRemoteRead(d,readFeatures,5);assert(!dataLengthPending(d));
+-
+-        // The real completion (status 0, handle 0x0053, all-zero features) passes through.
++        DataLengthState d{};uint8_t readFeatures[5]={0x16,0x20,0x02,0x53,0x00},cmd[kRemoteReadLength]={};
+         const uint8_t real[14]={0x3e,12,0x04,0x00,0x53,0x00,0x01,0,0,0,0,0,0,0};
+-        uint8_t ev[14];memcpy(ev,real,14);
+-        assert(extraRemoteReads(d,readFeatures,5,t0)==2);
+-        assert(rewriteEvent(d,ev,14)==14&&!memcmp(ev,real,14)&&findLink(d,0x53)->stage==1);
+-        // Anything else is left alone while a duplicate is expected.
+-        const uint8_t other[8]={0x3e,6,0x0c,0x00,0x53,0x00,0x01,0x01};
+-        memcpy(ev,other,8);assert(rewriteEvent(d,ev,8)==8&&!memcmp(ev,other,8));
+-        const uint8_t disconn[7]={0x05,3,0x16,0x00,0x53,0x00,0x13};
+-        memcpy(ev,disconn,7);assert(rewriteEvent(d,ev,7)==7&&!memcmp(ev,disconn,7));
+-        // So is the same completion for a link that isn't waiting.
+-        uint8_t otherLink[14];memcpy(otherLink,real,14);otherLink[4]=0x40;
+-        memcpy(ev,otherLink,14);assert(rewriteEvent(d,ev,14)==14&&!memcmp(ev,otherLink,14));
+-        // First duplicate: PHY Update Complete, both directions 2M, 8 bytes.
+-        memcpy(ev,real,14);
+-        assert(rewriteEvent(d,ev,14)==8&&findLink(d,0x53)->stage==2&&findLink(d,0x53)->outstanding==1);
+-        const uint8_t phy[8]={0x3e,6,0x0c,0x00,0x53,0x00,0x02,0x02};assert(!memcmp(ev,phy,8));
+-        // Second: LE Data Length Change, 27 octets and 328 us each way, 13 bytes.
+-        memcpy(ev,real,14);
+-        assert(rewriteEvent(d,ev,14)==13&&!dataLengthPending(d));
++        const uint8_t phy[8]={0x3e,6,0x0c,0x00,0x53,0x00,0x02,0x02};
+         const uint8_t len[13]={0x3e,11,0x07,0x53,0x00,0x1b,0x00,0x48,0x01,0x1b,0x00,0x48,0x01};
+-        assert(!memcmp(ev,len,13));
+-        // Nothing expected any more: the same completion is a plain pass-through.
+-        memcpy(ev,real,14);assert(rewriteEvent(d,ev,14)==14&&!memcmp(ev,real,14));
++        uint8_t rst[3]={0x03,0x0c,0x00},ev[14];
++        auto feed=[&](const uint8_t *e,size_t n){memcpy(ev,e,n);return rewriteEvent(d,ev,n);};
++        assert(startRemoteReads(d,readFeatures,5,t0)&&dataLengthPending(d)&&findLink(d,0x53)->stage==0);
++        assert(!remoteReadDue(d)&&!takeRemoteRead(d,cmd,t0));               // nothing before the first answer
++        // Only that command, and only whole ones with the handle.
++        assert(!startRemoteReads(d,em,11,t0)&&!startRemoteReads(d,readFeatures,4,t0));
++        assert(!startRemoteReads(d,readFeatures,2,t0)&&!startRemoteReads(d,nullptr,0,t0));
++        // The first answer passes, then one copy is due, once.
++        assert(feed(real,14)==14&&!memcmp(ev,real,14)&&remoteReadDue(d));
++        assert(takeRemoteRead(d,cmd,t0+5)&&!memcmp(cmd,readFeatures,5)&&findLink(d,0x53)->armedNs==t0+5);
++        assert(!remoteReadDue(d)&&!takeRemoteRead(d,cmd,t0+5));
++        // Anything else is left alone meanwhile, as is an answer or a disconnect for another link.
++        const uint8_t other[8]={0x3e,6,0x0c,0x00,0x53,0x00,0x01,0x01},disconnB[6]={0x05,4,0x00,0x40,0x00,0x13};
++        assert(feed(other,8)==8&&!memcmp(ev,other,8)&&feed(disconnB,6)==6&&!memcmp(ev,disconnB,6));
++        uint8_t otherLink[14];memcpy(otherLink,real,14);otherLink[4]=0x40;
++        assert(feed(otherLink,14)==14&&!memcmp(ev,otherLink,14)&&findLink(d,0x53)->stage==1);
++        // First copy: PHY Update Complete, both directions 2M. Second: 27 octets and 328 us each way.
++        assert(feed(real,14)==8&&!memcmp(ev,phy,8)&&remoteReadDue(d)&&findLink(d,0x53)->stage==2);
++        assert(feed(real,14)==14&&!memcmp(ev,real,14));                     // second copy not sent yet: not ours
++        assert(takeRemoteRead(d,cmd,t0+9)&&!memcmp(cmd,readFeatures,5));
++        assert(feed(real,14)==13&&!memcmp(ev,len,13)&&!dataLengthPending(d)&&!remoteReadDue(d));
++        assert(feed(real,14)==14&&!memcmp(ev,real,14));                     // over: a plain pass-through
+         // Short and null events are never touched.
+         uint8_t tiny[5]={0x3e,3,0x04,0x00,0x53};
+-        extraRemoteReads(d,readFeatures,5,t0);
+-        assert(rewriteEvent(d,tiny,5)==5&&rewriteEvent(d,nullptr,14)==14);
+-        d=DataLengthState{};
+-
+-        // Two links at once: each keeps its own stage and its own handle in the fake events.
+-        uint8_t readB[5]={0x16,0x20,0x02,0x40,0x00};
+-        const uint8_t realB[14]={0x3e,12,0x04,0x00,0x40,0x00,0x01,0,0,0,0,0,0,0};
+-        assert(extraRemoteReads(d,readFeatures,5,t0)==2);
+-        memcpy(ev,real,14);assert(rewriteEvent(d,ev,14)==14);            // A: real
+-        assert(extraRemoteReads(d,readB,5,t0)==2);                         // B starts; A untouched
+-        assert(findLink(d,0x53)->stage==1&&findLink(d,0x40)->stage==0);
+-        memcpy(ev,real,14);assert(rewriteEvent(d,ev,14)==8&&ev[4]==0x53);  // A: PHY update
+-        memcpy(ev,realB,14);assert(rewriteEvent(d,ev,14)==14);           // B: real
+-        memcpy(ev,realB,14);assert(rewriteEvent(d,ev,14)==8&&ev[4]==0x40); // B: PHY update
+-        memcpy(ev,real,14);assert(rewriteEvent(d,ev,14)==13&&ev[3]==0x53); // A: data length
+-        memcpy(ev,realB,14);assert(rewriteEvent(d,ev,14)==13&&ev[3]==0x40);// B: data length
+-        assert(!dataLengthPending(d));
+-        // The handle's flag bits are ignored.
+-        uint8_t flagged[5]={0x16,0x20,0x02,0x53,0x20};
+-        assert(extraRemoteReads(d,flagged,5,t0)==2&&findLink(d,0x53));
+-        d=DataLengthState{};
+-
+-        // No completion ever comes (a Command Status error): the entry expires after 2 s, and
+-        // nothing is waited for afterwards.
+-        assert(extraRemoteReads(d,readFeatures,5,t0)==2);
+-        assert(expireLinks(d,t0+kDataLengthExpiryNs)&&d.expired==0);
+-        assert(!expireLinks(d,t0+kDataLengthExpiryNs+1)&&d.expired==1&&!dataLengthPending(d));
+-        memcpy(ev,real,14);assert(rewriteEvent(d,ev,14)==14&&!memcmp(ev,real,14));
+-        // A reset keeps the expiry count.
+-        assert(extraRemoteReads(d,rst,3,t0)==0&&d.expired==1);
+-
+-        // Every slot busy: no copies for a ninth link, so it is handled as without the fix.
++        startRemoteReads(d,readFeatures,5,t0);
++        assert(rewriteEvent(d,tiny,5)==5&&rewriteEvent(d,nullptr,14)==14&&findLink(d,0x53)->stage==0);
++        // A command that couldn't be sent ends its round; so do a reset, a disconnect and a failed read.
++        forgetRemoteRead(d,readFeatures,5);assert(!dataLengthPending(d));
++        forgetRemoteRead(d,readFeatures,5);assert(!dataLengthPending(d));
++        startRemoteReads(d,readFeatures,5,t0);assert(!startRemoteReads(d,rst,3,t0)&&!dataLengthPending(d));
++        const uint8_t gone[6]={0x05,4,0x00,0x53,0x00,0x13},notGone[6]={0x05,4,0x02,0x53,0x00,0x13};
++        startRemoteReads(d,readFeatures,5,t0);feed(real,14);
++        assert(feed(notGone,6)==6&&remoteReadDue(d));
++        assert(feed(gone,6)==6&&!memcmp(ev,gone,6)&&!dataLengthPending(d)&&!takeRemoteRead(d,cmd,t0));
++        uint8_t failed[14];memcpy(failed,real,14);failed[3]=0x3e;
++        startRemoteReads(d,readFeatures,5,t0);assert(feed(failed,14)==14&&!memcmp(ev,failed,14)&&!dataLengthPending(d));
++        startRemoteReads(d,readFeatures,5,t0);feed(real,14);takeRemoteRead(d,cmd,t0);
++        assert(feed(failed,14)==14&&!memcmp(ev,failed,14)&&!dataLengthPending(d));
++        // Two links at once keep their own stage and handle; the handle's flag bits are ignored.
++        uint8_t readB[5]={0x16,0x20,0x02,0x40,0x20},bareB[5]={0x16,0x20,0x02,0x40,0x00};
++        assert(startRemoteReads(d,readFeatures,5,t0)&&feed(real,14)==14&&startRemoteReads(d,readB,5,t0));
++        assert(takeRemoteRead(d,cmd,t0)&&cmd[3]==0x53&&!takeRemoteRead(d,cmd,t0));
++        assert(feed(otherLink,14)==14&&takeRemoteRead(d,cmd,t0)&&!memcmp(cmd,bareB,5));
++        assert(feed(otherLink,14)==8&&ev[4]==0x40&&feed(real,14)==8&&ev[4]==0x53);
++        assert(takeRemoteRead(d,cmd,t0)&&takeRemoteRead(d,cmd,t0)&&!takeRemoteRead(d,cmd,t0));
++        assert(feed(real,14)==13&&ev[3]==0x53&&feed(otherLink,14)==13&&ev[3]==0x40&&!dataLengthPending(d));
++        // No answer: the step expires after 2 s, counted from its own command. A reset keeps the count.
++        assert(startRemoteReads(d,readFeatures,5,t0)&&expireLinks(d,t0+kDataLengthExpiryNs)&&d.expired==0);
++        const uint64_t t1=t0+kDataLengthExpiryNs-1;
++        feed(real,14);assert(takeRemoteRead(d,cmd,t1)&&expireLinks(d,t1+kDataLengthExpiryNs)&&d.expired==0);
++        assert(!expireLinks(d,t1+kDataLengthExpiryNs+1)&&d.expired==1&&!dataLengthPending(d));
++        assert(!startRemoteReads(d,rst,3,t0)&&d.expired==1);
++        // A copy due for too long isn't sent any more.
++        startRemoteReads(d,readFeatures,5,t0);feed(real,14);
++        assert(!takeRemoteRead(d,cmd,t0+kDataLengthExpiryNs+1)&&d.expired==2);
++        // Every slot busy: no round for a ninth link. Expired slots are reused.
+         d=DataLengthState{};
+-        for (uint8_t h=1;h<=kDataLengthLinks;++h){uint8_t r[5]={0x16,0x20,0x02,h,0};assert(extraRemoteReads(d,r,5,t0)==2);}
+-        uint8_t ninth[5]={0x16,0x20,0x02,0x70,0};assert(extraRemoteReads(d,ninth,5,t0)==0&&!findLink(d,0x70));
+-        // Expired slots are reused.
+-        assert(extraRemoteReads(d,ninth,5,t0+kDataLengthExpiryNs+1)==2&&findLink(d,0x70)&&d.expired==kDataLengthLinks);
+-
+-        // PR #61: reads are wrapped only while a link waits, only into a buffer that can hold the
+-        // longest rewritten event, and at most kMaxWrappedReads per round; a spent budget drops the round.
++        for (uint8_t h=1;h<=kDataLengthLinks;++h){uint8_t r[5]={0x16,0x20,0x02,h,0};assert(startRemoteReads(d,r,5,t0));}
++        uint8_t ninth[5]={0x16,0x20,0x02,0x70,0};assert(!startRemoteReads(d,ninth,5,t0)&&!findLink(d,0x70));
++        assert(startRemoteReads(d,ninth,5,t0+kDataLengthExpiryNs+1)&&d.expired==kDataLengthLinks);
++        // PR #61: reads are wrapped only while a link waits, only into a buffer that can hold the longest
++        // rewritten event, and at most kMaxWrappedReads per step; a spent budget drops the round.
+         d=DataLengthState{};
+-        assert(!wrapRead(d,t0,64));                                         // nothing waiting
+-        assert(extraRemoteReads(d,readFeatures,5,t0)==2);
+-        assert(!wrapRead(d,t0,kDataLengthEventLength-1)&&d.wrapped==0);     // buffer too small
++        assert(!wrapRead(d,t0,64)&&startRemoteReads(d,readFeatures,5,t0));
++        assert(!wrapRead(d,t0,kDataLengthEventLength-1)&&d.wrapped==0);
+         for (uint32_t i=0;i<kMaxWrappedReads;++i) assert(wrapRead(d,t0,64));
+-        assert(d.wrapped==kMaxWrappedReads&&dataLengthPending(d));
+-        assert(!wrapRead(d,t0,64)&&!dataLengthPending(d)&&d.aborts==1);   // budget spent: round dropped
+-        assert(!wrapRead(d,t0,64)&&d.aborts==1);
+-        // A new round gets a full budget again.
+-        assert(extraRemoteReads(d,readFeatures,5,t0)==2&&d.wrapped==0&&wrapRead(d,t0,64));
+-        // An expired round isn't wrapped.
++        assert(!wrapRead(d,t0,64)&&!dataLengthPending(d)&&d.aborts==1&&!wrapRead(d,t0,64)&&d.aborts==1);
++        startRemoteReads(d,readFeatures,5,t0);assert(d.wrapped==0&&wrapRead(d,t0,64));
++        feed(real,14);takeRemoteRead(d,cmd,t0);assert(d.wrapped==0);        // each step has its own budget
+         assert(!wrapRead(d,t0+kDataLengthExpiryNs+1,64)&&!dataLengthPending(d));
+-        // A read nothing could be rewritten into drops every pending link; later events pass through.
+-        assert(extraRemoteReads(d,readFeatures,5,t0)==2&&extraRemoteReads(d,readB,5,t0)==2);
+-        abortLinks(d);
+-        assert(!dataLengthPending(d)&&d.aborts==2);
+-        memcpy(ev,real,14);assert(rewriteEvent(d,ev,14)==14&&!memcmp(ev,real,14));
+-        // A reset keeps both counters.
++        // A read nothing could be rewritten into drops every round; both counters survive a reset.
++        startRemoteReads(d,readFeatures,5,t0);startRemoteReads(d,readB,5,t0);abortLinks(d);
+         const uint32_t exp=d.expired;
+-        assert(extraRemoteReads(d,rst,3,t0)==0&&d.aborts==2&&d.expired==exp);
++        assert(!dataLengthPending(d)&&d.aborts==2&&!startRemoteReads(d,rst,3,t0)&&d.aborts==2&&d.expired==exp);
++        // An AX201 while the other device's answer is still on its way: every read accepted before it gets ONE
++        // completion together; later reads are answered at once. bluetoothd must see each event once, in order.
++        for (int adverts : {0,40,200}) {
++            d=DataLengthState{};startRemoteReads(d,readFeatures,5,t0);
++            int queued=1,seen[3]={};const uint8_t adv[14]={0x3e,12,0x0d};
++            while (queued) {
++                for (int i=0;i<adverts;++i) {assert(wrapRead(d,t0,64));assert(feed(adv,14)==14);}
++                assert(wrapRead(d,t0,64));queued=0;const size_t n=feed(real,14);
++                if (n==14) {assert(!seen[1]&&!seen[2]);++seen[0];} else if (n==8) {assert(seen[0]&&!seen[2]);++seen[1];} else ++seen[2];
++                while (takeRemoteRead(d,cmd,t0)) ++queued;
++                assert(queued<=1);
++            }
++            assert(seen[0]==1&&seen[1]==1&&seen[2]==1&&!dataLengthPending(d));
++        }
+     }
+     {   // Resolving-list use is only counted.
+         PrivacyStats p{};
