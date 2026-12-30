@@ -1,5 +1,5 @@
 //
-//  MusicSoftKE - Lilu plugin
+//  ChatoTunes - Lilu plugin
 //  Apple Music streams on Intel iGPUs whose FairPlay hardware key exchange (AppleGVA "ke1"
 //  via the iGPU VA driver + Intel ME) fails (b00t0x/WhateverXe#48, err -15842).
 //
@@ -9,7 +9,10 @@
 //  hardware). Every other process sees the real board-id, so hardware video decode, Metal,
 //  Safari/WebKit etc. are untouched. Nothing on disk is modified.
 //
-//  Kill switch: -musicsoftkeoff     Debug log: -musicsoftkedbg (DEBUG Lilu)
+//  Kill switch: -chatotunesoff     Debug log: -chatotunesdbg (DEBUG build)
+//
+//  Known as MusicSoftKE up to 0.1.0. The old boot-args (-musicsoftkeoff, -musicsoftkedbg,
+//  -musicsoftkebeta) still work. Never load both kexts: they hook the same functions.
 //  License: BSD-3-Clause (same as Lilu/WhateverGreen).
 //
 
@@ -41,13 +44,13 @@ static bool shouldSpoof(const IORegistryEntry *that, const char *key) {
 	char name[32] = {0};
 	proc_selfname(name, sizeof(name));
 	if (strcmp(name, kTargetProc) != 0) {
-		DBGLOG("msoftke", "board-id read by %s (pid %d), passed through", name, proc_selfpid());
+		DBGLOG("chatotunes", "board-id read by %s (pid %d), passed through", name, proc_selfpid());
 		return false;
 	}
 #ifdef DEBUG
 	if (OSIncrementAtomic(&gServed) < 3)
-		IOLog("MusicSoftKE: board-id spoofed for %s (pid %d)\n", name, proc_selfpid());
-	DBGLOG("msoftke", "board-id spoofed for %s (pid %d), count %d", name, proc_selfpid(), (int)gServed);
+		IOLog("ChatoTunes: board-id spoofed for %s (pid %d)\n", name, proc_selfpid());
+	DBGLOG("chatotunes", "board-id spoofed for %s (pid %d), count %d", name, proc_selfpid(), (int)gServed);
 #endif
 	return true;
 }
@@ -79,7 +82,7 @@ static OSObject *wrapCopyPropPlaneSym(const IORegistryEntry *that, const OSSymbo
 static void patchKernel(void *, KernelPatcher &patcher) {
 	gDTRoot = IORegistryEntry::fromPath("/", gIODTPlane);   // keep the reference for the boot
 	if (gDTRoot == nullptr) {
-		IOLog("MusicSoftKE: no IODeviceTree root, doing nothing\n");
+		IOLog("ChatoTunes: no IODeviceTree root, doing nothing\n");
 		return;
 	}
 	KernelPatcher::RouteRequest requests[] = {
@@ -89,24 +92,25 @@ static void patchKernel(void *, KernelPatcher &patcher) {
 		{"__ZNK15IORegistryEntry12copyPropertyEPK8OSSymbolPK15IORegistryPlanej", wrapCopyPropPlaneSym, orgCopyPropPlaneSym},
 	};
 	if (!patcher.routeMultiple(KernelPatcher::KernelID, requests)) {
-		IOLog("MusicSoftKE: route failed (error %d), inactive\n", patcher.getError());
+		IOLog("ChatoTunes: route failed (error %d), inactive\n", patcher.getError());
 		patcher.clearError();
 		return;
 	}
-	gDTRoot->setProperty("musicsoftke-active", kOSBooleanTrue);
-	DBGLOG("msoftke", "routed copyProperty: %llx %llx %llx %llx", orgCopyPropChar, orgCopyPropSym, orgCopyPropPlaneChar, orgCopyPropPlaneSym);
+	gDTRoot->setProperty("chatotunes-active", kOSBooleanTrue);
+	DBGLOG("chatotunes", "routed copyProperty: %llx %llx %llx %llx", orgCopyPropChar, orgCopyPropSym, orgCopyPropPlaneChar, orgCopyPropPlaneSym);
 #ifdef DEBUG
-	IOLog("MusicSoftKE: active, board-id for '%s' -> %s\n", kTargetProc, kSpoofBoardId);
+	IOLog("ChatoTunes: active, board-id for '%s' -> %s\n", kTargetProc, kSpoofBoardId);
 #endif
 }
 
-static const char *bootargOff[]   {"-musicsoftkeoff"};
-static const char *bootargDebug[] {"-musicsoftkedbg"};
-static const char *bootargBeta[]  {"-musicsoftkebeta"};
+// The -musicsoftke* names are the pre-0.1.1 spellings, kept so existing configs still work.
+static const char *bootargOff[]   {"-chatotunesoff", "-musicsoftkeoff"};
+static const char *bootargDebug[] {"-chatotunesdbg", "-musicsoftkedbg"};
+static const char *bootargBeta[]  {"-chatotunesbeta", "-musicsoftkebeta"};
 
 extern "C" kern_return_t ADDPR(kern_start)(kmod_info_t *, void *);
 extern "C" kern_return_t ADDPR(kern_stop)(kmod_info_t *, void *);
-KMOD_EXPLICIT_DECL(org.g8hackintosh.MusicSoftKE, "0.1.0", ADDPR(kern_start), ADDPR(kern_stop))
+KMOD_EXPLICIT_DECL(org.g8hackintosh.ChatoTunes, "0.1.1", ADDPR(kern_start), ADDPR(kern_stop))
 __private_extern__ kmod_start_func_t *_realmain = 0;
 __private_extern__ kmod_stop_func_t *_antimain = 0;
 __private_extern__ int _kext_apple_cc = __APPLE_CC__;

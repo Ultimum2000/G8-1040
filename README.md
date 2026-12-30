@@ -1,8 +1,8 @@
 # OpenCore EFI for the HP EliteBook x360 1040 G8 (macOS Tahoe 26.7.2)
 
-**[Download v1.2 for testing](https://github.com/Ultimum2000/G8-1040/releases/tag/v1.2)** · [Previous stable release v1.1](https://github.com/Ultimum2000/G8-1040/releases/tag/v1.1) · [Checksums](SHA256SUMS.txt)
+**[Download v1.3 for testing](https://github.com/Ultimum2000/G8-1040/releases/tag/v1.3)** · [Previous stable release v1.1](https://github.com/Ultimum2000/G8-1040/releases/tag/v1.1) · [Checksums](SHA256SUMS.txt)
 
-Choose `G8-EFI-RELEASE-v1.2.zip` for normal boot or `G8-EFI-DEBUG-v1.2.zip` for troubleshooting. Individual drivers are in `G8-custom-kexts-v1.2.zip`. The repository holds the setup tools and source.
+Choose `G8-EFI-RELEASE-v1.3.zip` for normal boot or `G8-EFI-DEBUG-v1.3.zip` for troubleshooting. Individual drivers are in `G8-custom-kexts-v1.3.zip`. The repository holds the setup tools and source.
 
 OpenCore 1.0.8 EFI and the custom drivers made for this laptop: HP EliteBook x360 1040 G8,
 Intel i7-1185G7 (Tiger Lake, Iris Xe), 32 GB, 14" touch panel, Intel AX201 Wi-Fi/BT.
@@ -11,11 +11,17 @@ SMBIOS MacBookPro16,2. Tested only on **macOS 26.7.2 (25G332)**: the Wi-Fi drive
 **Iris Xe acceleration is experimental.** It relies on WhateverXe (b00t0x) plus our fork with fixes for this machine.
 Expect occasional GPU resets. See *Known issues*.
 
-## What changed in v1.2
+## What changed in v1.3
+
+`MusicSoftKE`, the driver that makes Apple Music streams play, is now called `ChatoTunes`. It works the same way. On the development G8 it loaded and a streamed song played. If you keep your own EFI, see [Updating from MusicSoftKE](#updating-from-musicsoftke). Everything else in both EFIs is unchanged from v1.2.
+
+The packaged v1.3 EFIs have only been checked offline and still need a USB boot test, so keep a bootable backup.
+
+## Bluetooth carried forward from v1.2
 
 The Intel AX201 update includes newer Bluetooth firmware, fixes the loader’s version reporting and enables two controller events used during Bluetooth LE setup. Both EFIs include the matching pairing patch and boot arguments.
 
-A Logitech M720 reconnected on the first attempt after two power cycles in 1.5 and 1.3 seconds. A phone link also reached ready state. Both Bluetooth components changed together. **Longer testing is pending**, including idle, hibernate, discovery and Continuity. The development G8 used a different Wi-Fi build. The packaged EFIs still need a USB boot test.
+A Logitech M720 reconnected on the first attempt after two power cycles in 1.5 and 1.3 seconds. A phone link also reached ready state. Both Bluetooth components changed together. **Longer testing is pending**, including idle, hibernate, discovery and Continuity. The development G8 used a different Wi-Fi build.
 
 Keep both Bluetooth kexts and the new config together. After boot, run `bash tools/check-ax201.sh` from this repository. See [Bluetooth builds and testing](custom/AX201/README.md).
 
@@ -51,6 +57,17 @@ Both use the same kexts and ACPI. Only the OpenCore binaries, `Misc > Debug` and
 5. Copy the EFI to the ESP **from Linux or Windows if you can**. macOS's FAT driver once produced duplicate 8.3 names on this ESP,
    and Linux's fsck then renamed the kext folders. If you copy from macOS, check afterwards with `fsck_msdos -n`.
 6. After signing in to macOS, [turn off Force Click](#after-installing-macos) and test the physical trackpad button. This applies to both RELEASE and DEBUG.
+
+### Updating from MusicSoftKE
+
+`ChatoTunes` is the new name of `MusicSoftKE`. It does the same thing. If you replace your whole `EFI` folder with a release ZIP that has ChatoTunes, there is nothing extra to do. If you keep your own EFI:
+
+1. Back up your EFI. Copy `ChatoTunes.kext` (from `custom/ChatoTunes/release` in the custom kexts ZIP) to `EFI/OC/Kexts`.
+2. In `config.plist`, change the existing `MusicSoftKE.kext` entry under `Kernel > Add`: set `BundlePath` to `ChatoTunes.kext` and `ExecutablePath` to `Contents/MacOS/ChatoTunes`. Leave it after `Lilu.kext`.
+3. Check that no `MusicSoftKE.kext` entry is left, then restart. **Never load both.** They hook the same kernel functions.
+4. After the restart, `kmutil showloaded --list-only | grep -i -E 'chatotunes|musicsoftke'` should list only `org.g8hackintosh.ChatoTunes`. You can then delete `MusicSoftKE.kext`.
+
+The boot-args are now `-chatotunesoff` (turn it off) and `-chatotunesdbg` (more logging in the debug build). The old `-musicsoftkeoff` and `-musicsoftkedbg` still work.
 
 ## BIOS settings (F10)
 
@@ -154,7 +171,7 @@ Fn Lock switches the row between the HP actions and plain F1-F12.
 - Keyboard, trackpad (VoodooPS2 / VoodooI2C, [Force Click off](#after-installing-macos)), touchscreen (Wacom over I2C, works as a pointer and follows rotation)
 - HP Fn-row hotkeys (SSDT-HOTKEY + hotkey-agent, see below), battery (see below), NVMe power (NVMeFix)
 - Laptop/tablet fold detection (`TabletSwitch`, reports `TabletMode` in ioreg; nothing acts on it yet)
-- Apple Music streaming (`MusicSoftKE`, Music.app only)
+- Apple Music streaming (`ChatoTunes`, Music.app only; called `MusicSoftKE` up to v1.2, see [Updating from MusicSoftKE](#updating-from-musicsoftke))
 - Stock OpenCore picker (built-in text picker, 10 s timeout). On first boot it may default to Windows: select macOS and press **Ctrl+Enter** to make it the default (macOS's Startup Disk setting doesn't work for this with OpenCore here).
 
 ## Not working / in progress
@@ -189,6 +206,7 @@ For a report, include the EFI variant, OS build, power source and what was happe
 | `-nopsr` | Panel self-refresh off; fewer GPU resets |
 | `-nodisplaysleepDC6 -noDC9 dc6config=0` | Display-wake watchdog fix (WhateverXe #63) |
 | `alcid=41` | Audio layout 41 |
+| `-chatotunesoff` | Not set by default. Turns ChatoTunes off. |
 | `-hbfxbeta` | HibernationFixup on Tahoe |
 | `-ecebeta` | ECEnabler on Tahoe |
 | `-btleadv -btlfxallowanyaddr -btleadvnodupfilter` | BTLEAdvFixup / BlueToolFixup |

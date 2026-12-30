@@ -8,7 +8,7 @@
 set -u
 HOURS=2; [ "${1:-}" = "--hours" ] && HOURS="${2:-2}"
 TS=$(date +%Y%m%d-%H%M%S); OUT="$HOME/Desktop/g8-diag-$TS"; mkdir -p "$OUT"
-KEXTS="WhateverXe|TabletSwitch|MusicSoftKE|ForbiddenItlwm|AppleALC|LatSOF|VoodooI2C|VoodooPS2|ECEnabler|RTCMemoryFixup|HibernationFixup|BlueToolFixup|BTLEAdvFixup|IntelBluetooth|Lilu|VirtualSMC|SMCBattery|SMCProcessor|USBToolBox|NVMeFix|AMFIPass|SimpleHDA"
+KEXTS="WhateverXe|TabletSwitch|ChatoTunes|MusicSoftKE|ForbiddenItlwm|AppleALC|LatSOF|VoodooI2C|VoodooPS2|ECEnabler|RTCMemoryFixup|HibernationFixup|BlueToolFixup|BTLEAdvFixup|IntelBluetooth|Lilu|VirtualSMC|SMCBattery|SMCProcessor|USBToolBox|NVMeFix|AMFIPass|SimpleHDA"
 # Identifiers of this Mac and user, removed from everything the dump writes.
 ME_USER="$(id -un)"; ME_FULL="$(id -F 2>/dev/null)"; ME_HOST="$(scutil --get LocalHostName 2>/dev/null)"
 ME_COMP="$(scutil --get ComputerName 2>/dev/null)"; ME_SHORT="$(hostname -s 2>/dev/null)"
@@ -40,7 +40,7 @@ run 13-ioreg-wifi-bt.txt sh -c "ioreg -l -w0 -r -c ForbiddenItlwm 2>/dev/null | 
 run 14-ioreg-battery.txt sh -c "ioreg -l -w0 -r -c AppleSmartBattery | grep -Ev 'Serial' | head -120"
 run 15-ioreg-input.txt sh -c "ioreg -w0 -r -c VoodooI2CDeviceNub 2>/dev/null | head -100; ioreg -w0 -r -c ApplePS2Controller 2>/dev/null | head -60"
 # Kernel log for the custom/critical kexts
-run 20-log-kexts.txt log show --last "${HOURS}h" --style compact --predicate "sender CONTAINS[c] 'WhateverXe' OR sender CONTAINS[c] 'TabletSwitch' OR sender CONTAINS[c] 'MusicSoftKE' OR sender CONTAINS[c] 'ForbiddenItlwm' OR sender CONTAINS[c] 'AppleALC' OR sender CONTAINS[c] 'LatSOF' OR eventMessage CONTAINS 'WEX' OR eventMessage CONTAINS 'TabletSwitch'"
+run 20-log-kexts.txt log show --last "${HOURS}h" --style compact --predicate "sender CONTAINS[c] 'WhateverXe' OR sender CONTAINS[c] 'TabletSwitch' OR sender CONTAINS[c] 'ChatoTunes' OR sender CONTAINS[c] 'MusicSoftKE' OR sender CONTAINS[c] 'ForbiddenItlwm' OR sender CONTAINS[c] 'AppleALC' OR sender CONTAINS[c] 'LatSOF' OR eventMessage CONTAINS 'WEX' OR eventMessage CONTAINS 'TabletSwitch'"
 run 21-log-gpu.txt log show --last "${HOURS}h" --style compact --predicate "eventMessage CONTAINS[c] 'gpuRestart' OR eventMessage CONTAINS[c] 'IGAccel' OR eventMessage CONTAINS[c] 'GPU Restart' OR eventMessage CONTAINS[c] 'watchdog'"
 run 22-log-sleep.txt sh -c "pmset -g; pmset -g log | tail -400"
 run 23-dmesg.txt sh -c "dmesg 2>/dev/null || echo 'dmesg needs sudo; skipped'"
